@@ -109,8 +109,8 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         } else {
             library = LibraryState()
         }
-        library.mergeCatalog()
         super.init()
+        library.mergeCatalog()
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             var directory = folder
