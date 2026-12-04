@@ -543,132 +543,10 @@ struct PlayerView: View {
         } else { importing = true }
     }
 
+    private let playbackRates: [Float] = [0.75, 1.0, 1.25, 1.5]
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    VStack(alignment: .leading, spacing: 15) {
-                        Text("Текущий урок").font(.subheadline).foregroundStyle(.secondary)
-                        Text(model.currentTitle).font(.title2.bold())
-                        if let entry = model.currentEntry {
-                            Text("Видео \(entry.index) из \(CourseCatalog.count)" + (entry.seconds.map { " · " + clock(Double($0)) } ?? ""))
-                                .font(.subheadline).foregroundStyle(.secondary)
-                            if let url = entry.youtubeURL {
-                                Link("Открыть оригинал на YouTube", destination: url).font(.caption)
-                            }
-                        }
-                        Text("Оранжевый плейлист").foregroundStyle(.secondary)
-                        Label(model.ready ? "Доступен без интернета" : "Файл ещё не добавлен",
-                              systemImage: model.ready ? "checkmark.circle.fill" : "arrow.down.circle")
-                            .foregroundStyle(model.ready ? Color.green : Color.secondary)
-                        Slider(value: Binding(get: { scrubbing ? sliderValue : model.position },
-                                              set: { sliderValue = $0 }),
-                               in: 0...max(1, model.duration),
-                               onEditingChanged: { editing in
-                            if editing { sliderValue = model.position; scrubbing = true }
-                            else { model.seek(sliderValue); scrubbing = false }
-                        }).disabled(!model.ready)
-                        HStack {
-                            Text(clock(scrubbing ? sliderValue : model.position))
-                            Spacer()
-                            Text(clock(model.duration))
-                        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        HStack(spacing: 36) {
-                            Button { model.skip(-10) } label: {
-                                Image(systemName: "gobackward.10").font(.largeTitle)
-                            }.accessibilityLabel("Назад на 10 секунд")
-                            Button { model.toggle() } label: {
-                                Image(systemName: model.playing ? "pause.circle.fill" : "play.circle.fill")
-                                    .font(.system(size: 66))
-                            }.accessibilityLabel(model.playing ? "Пауза" : "Воспроизвести")
-                            Button { model.skip(10) } label: {
-                                Image(systemName: "goforward.10").font(.largeTitle)
-                            }.accessibilityLabel("Вперёд на 10 секунд")
-                        }.frame(maxWidth: .infinity).disabled(!model.ready)
-                        HStack {
-                            Menu {
-                                ForEach([Float(0.75), 1, 1.25, 1.5], id: \.self) { value in
-                                    Button(String(format: "%.2g×", value)) { model.setRate(value) }
-                                }
-                            } label: { Label(String(format: "%.2f×", model.rate), systemImage: "speedometer") }
-                            Spacer()
-                            Button("A") { model.markA() }
-                            Button("B") { model.markB() }.disabled(model.markerA == nil)
-                            Button { model.clearLoop() } label: { Image(systemName: "repeat").accessibilityLabel("Выключить повтор") }
-                        }.buttonStyle(.bordered).disabled(!model.ready)
-                        if let a = model.markerA {
-                            Text("Повтор: " + clock(a) + " – " + (model.markerB.map { clock($0) } ?? "…"))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }.padding(20).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 24))
-                    if model.busy { ProgressView("Подготовка аудио…") }
-                    if let status = model.automaticStatus, !model.ready {
-                        Text(status).font(.caption).foregroundStyle(.secondary)
-                    }
-                    if !model.ready, !bridgeAddress.isEmpty, model.currentEntry != nil {
-                        Button("Скачать урок автоматически") { retryNumber += 1 }
-                            .buttonStyle(.borderedProminent).disabled(model.busy || !autoDownloadEnabled)
-                    }
-                    DisclosureGroup("Настройки автозагрузки") {
-                        Toggle("Скачивать при открытии урока", isOn: $autoDownloadEnabled)
-                        SecureField("Адрес личного сервера", text: $draftAddress)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .textFieldStyle(.roundedBorder)
-                        Button("Сохранить адрес") {
-                            bridgeAddress = draftAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-                            retryNumber += 1
-                        }
-                        Text(bridgeAddress.isEmpty ? "Скопируй адрес из терминала MacBook." : "Адрес сохранён. Локальная сеть или HTTPS.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }.disabled(model.busy)
-                    Button { requestMedia(download: false) } label: {
-                        Label("Импорт из «Файлов»", systemImage: "folder")
-                            .frame(maxWidth: .infinity, minHeight: 34)
-                    }.buttonStyle(.borderedProminent).disabled(model.busy)
-                    DisclosureGroup("Скачать по прямой ссылке") {
-                        TextField("https://…/lesson.mp3", text: $sourceURL)
-                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .textFieldStyle(.roundedBorder)
-                        Text("Только разрешённая ссылка на сам медиафайл, не на YouTube.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Button("Скачать аудио") { requestMedia(download: true) }
-                            .disabled(model.busy || sourceURL.isEmpty)
-                    }
-                    if !CourseCatalog.complete {
-                        Text("Каталог пока неполный: неподтверждённые названия обозначены номерами позиций.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if model.ready {
-                        Button("Удалить аудио текущего урока", role: .destructive) { removeConfirmation = true }
-                            .disabled(model.busy)
-                    }
-                }.padding(16)
-            }
-            .navigationTitle("Bebris English")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(action: openCatalog) {
-                        Text("Все видео").fontWeight(.semibold)
-                    }
-                    .accessibilityHint("Открыть каталог и перейти к текущему уроку")
-                }
-            }
-            .navigationDestination(isPresented: $catalogOpen) {
-                catalogView
-            }
-        }
-        .tint(.orange)
-        .onAppear { draftAddress = bridgeAddress }
-        .task(id: model.selected + "|" + bridgeAddress + "|" + String(autoDownloadEnabled) + "|" + String(retryNumber)) {
-            if autoDownloadEnabled { await model.autoDownload(address: bridgeAddress) }
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .movie]) { result in
-            switch result {
-            case .success(let url): Task { await model.importFile(url) }
-            case .failure(let error): model.error = error.localizedDescription
-            }
-        }
+        mediaImportView
         .alert("Не удалось выполнить действие", isPresented: Binding(get: { model.error != nil },
             set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
@@ -680,6 +558,199 @@ struct PlayerView: View {
         .confirmationDialog("Заменить аудио урока? Позиция сбросится.", isPresented: $replaceConfirmation, titleVisibility: .visible) {
             Button("Заменить", role: .destructive) { beginMedia() }
             Button("Отмена", role: .cancel) {}
+        }
+    }
+
+    private var mediaImportView: some View {
+        playerNavigation
+        .tint(.orange)
+        .onAppear { draftAddress = bridgeAddress }
+        .task(id: model.selected + "|" + bridgeAddress + "|" + String(autoDownloadEnabled) + "|" + String(retryNumber)) {
+            if autoDownloadEnabled { await model.autoDownload(address: bridgeAddress) }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .movie]) { result in
+            switch result {
+            case .success(let url): Task { await model.importFile(url) }
+            case .failure(let error): model.error = error.localizedDescription
+            }
+        }
+    }
+
+    private var playerNavigation: some View {
+        NavigationStack {
+            playerScreen
+                .navigationTitle("Bebris English")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button(action: openCatalog) {
+                            Text("Все видео").fontWeight(.semibold)
+                        }
+                        .accessibilityHint("Открыть каталог и перейти к текущему уроку")
+                    }
+                }
+                .navigationDestination(isPresented: $catalogOpen) {
+                    catalogView
+                }
+        }
+    }
+
+    private var playerScreen: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                playerCard
+                automaticDownloadStatus
+                automaticDownloadSettings
+                importControl
+                directDownloadSettings
+                maintenanceControls
+            }
+            .padding(16)
+        }
+    }
+
+    private var playerCard: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            lessonHeader
+            playbackProgress
+            playbackControls
+            loopControls
+            loopDescription
+        }
+        .padding(20)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    @ViewBuilder
+    private var lessonHeader: some View {
+        Text("Текущий урок").font(.subheadline).foregroundStyle(.secondary)
+        Text(model.currentTitle).font(.title2.bold())
+        if let entry = model.currentEntry {
+            Text("Видео \(entry.index) из \(CourseCatalog.count)" + (entry.seconds.map { " · " + clock(Double($0)) } ?? ""))
+                .font(.subheadline).foregroundStyle(.secondary)
+            if let url = entry.youtubeURL {
+                Link("Открыть оригинал на YouTube", destination: url).font(.caption)
+            }
+        }
+        Text("Оранжевый плейлист").foregroundStyle(.secondary)
+        Label(model.ready ? "Доступен без интернета" : "Файл ещё не добавлен",
+              systemImage: model.ready ? "checkmark.circle.fill" : "arrow.down.circle")
+            .foregroundStyle(model.ready ? Color.green : Color.secondary)
+    }
+
+    @ViewBuilder
+    private var playbackProgress: some View {
+        Slider(value: Binding(get: { scrubbing ? sliderValue : model.position },
+                              set: { sliderValue = $0 }),
+               in: 0...max(1, model.duration),
+               onEditingChanged: { editing in
+            if editing { sliderValue = model.position; scrubbing = true }
+            else { model.seek(sliderValue); scrubbing = false }
+        }).disabled(!model.ready)
+        HStack {
+            Text(clock(scrubbing ? sliderValue : model.position))
+            Spacer()
+            Text(clock(model.duration))
+        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private var playbackControls: some View {
+        HStack(spacing: 36) {
+            Button { model.skip(-10) } label: {
+                Image(systemName: "gobackward.10").font(.largeTitle)
+            }.accessibilityLabel("Назад на 10 секунд")
+            Button { model.toggle() } label: {
+                Image(systemName: model.playing ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.system(size: 66))
+            }.accessibilityLabel(model.playing ? "Пауза" : "Воспроизвести")
+            Button { model.skip(10) } label: {
+                Image(systemName: "goforward.10").font(.largeTitle)
+            }.accessibilityLabel("Вперёд на 10 секунд")
+        }.frame(maxWidth: .infinity).disabled(!model.ready)
+    }
+
+    @ViewBuilder
+    private var loopControls: some View {
+        HStack {
+            Menu {
+                ForEach(playbackRates, id: \.self) { value in
+                    Button(String(format: "%.2g×", value)) { model.setRate(value) }
+                }
+            } label: { Label(String(format: "%.2f×", model.rate), systemImage: "speedometer") }
+            Spacer()
+            Button("A") { model.markA() }
+            Button("B") { model.markB() }.disabled(model.markerA == nil)
+            Button { model.clearLoop() } label: { Image(systemName: "repeat").accessibilityLabel("Выключить повтор") }
+        }.buttonStyle(.bordered).disabled(!model.ready)
+    }
+
+    @ViewBuilder
+    private var loopDescription: some View {
+        if let a = model.markerA {
+            Text("Повтор: " + clock(a) + " – " + (model.markerB.map { clock($0) } ?? "…"))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var automaticDownloadStatus: some View {
+        if model.busy { ProgressView("Подготовка аудио…") }
+        if let status = model.automaticStatus, !model.ready {
+            Text(status).font(.caption).foregroundStyle(.secondary)
+        }
+        if !model.ready, !bridgeAddress.isEmpty, model.currentEntry != nil {
+            Button("Скачать урок автоматически") { retryNumber += 1 }
+                .buttonStyle(.borderedProminent).disabled(model.busy || !autoDownloadEnabled)
+        }
+    }
+
+    @ViewBuilder
+    private var automaticDownloadSettings: some View {
+        DisclosureGroup("Настройки автозагрузки") {
+            Toggle("Скачивать при открытии урока", isOn: $autoDownloadEnabled)
+            SecureField("Адрес личного сервера", text: $draftAddress)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder)
+            Button("Сохранить адрес") {
+                bridgeAddress = draftAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                retryNumber += 1
+            }
+            Text(bridgeAddress.isEmpty ? "Скопируй адрес из терминала MacBook." : "Адрес сохранён. Локальная сеть или HTTPS.")
+                .font(.caption).foregroundStyle(.secondary)
+        }.disabled(model.busy)
+    }
+
+    @ViewBuilder
+    private var importControl: some View {
+        Button { requestMedia(download: false) } label: {
+            Label("Импорт из «Файлов»", systemImage: "folder")
+                .frame(maxWidth: .infinity, minHeight: 34)
+        }.buttonStyle(.borderedProminent).disabled(model.busy)
+    }
+
+    @ViewBuilder
+    private var directDownloadSettings: some View {
+        DisclosureGroup("Скачать по прямой ссылке") {
+            TextField("https://…/lesson.mp3", text: $sourceURL)
+                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder)
+            Text("Только разрешённая ссылка на сам медиафайл, не на YouTube.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Скачать аудио") { requestMedia(download: true) }
+                .disabled(model.busy || sourceURL.isEmpty)
+        }
+    }
+
+    @ViewBuilder
+    private var maintenanceControls: some View {
+        if !CourseCatalog.complete {
+            Text("Каталог пока неполный: неподтверждённые названия обозначены номерами позиций.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if model.ready {
+            Button("Удалить аудио текущего урока", role: .destructive) { removeConfirmation = true }
+                .disabled(model.busy)
         }
     }
 
