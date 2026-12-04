@@ -224,6 +224,27 @@ class BridgeTests(unittest.TestCase):
                         server.shutdown()
                         thread.join(3)
 
+    def test_boosty_pilot_mapping_and_formats(self):
+        video = "oo6HUQd7fnE"
+        url = bridge.BOOSTY[video]
+        self.assertIn(video, bridge.catalog_ids())
+        with patch.object(bridge, "CLOUD", True):
+            self.assertEqual(list(bridge.candidates(video, ["boosty", "vk", "youtube"])), [url])
+            self.assertEqual(list(bridge.candidates("EJEKg2lkjW4", ["boosty", "vk"])), [bridge.VK["EJEKg2lkjW4"]])
+        self.assertEqual(bridge.audio_format(url), "low/lowest/tiny")
+        self.assertEqual(bridge.video_format(url), "low/medium/lowest")
+
+    def test_boosty_audio_uses_named_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            video = "oo6HUQd7fnE"
+            def fake_run(args, **kwargs):
+                self.assertEqual(args[args.index("-f") + 1], "low/lowest/tiny")
+                self.assertEqual(args[-1], bridge.BOOSTY[video])
+                Path(args[args.index("-o") + 1].replace("%(ext)s", "mp3")).write_bytes(b"audio")
+            with patch.object(bridge, "CLOUD", True), patch.object(bridge, "MEDIA_SOURCE", "extractor"), patch.object(bridge.subprocess, "run", side_effect=fake_run):
+                self.assertEqual(bridge.get_audio(video, {video}, cache, ["boosty", "youtube"]).read_bytes(), b"audio")
+
 
 if __name__ == "__main__":
     unittest.main()

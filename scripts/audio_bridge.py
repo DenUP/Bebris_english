@@ -40,6 +40,23 @@ def extractor_options():
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 # Only an explicitly matched mirror is used. Never guess VK IDs.
 VK = {"EJEKg2lkjW4": "https://vk.com/video-227037029_456239110"}
+# Pilot: exact title from the author's guide, confirmed by the user's -F output.
+BOOSTY = {"oo6HUQd7fnE": "https://boosty.to/englishplaylists/posts/6461480f-24fc-443c-bb13-789658d5ff5a"}
+
+
+def boosty_url(url):
+    return url in BOOSTY.values()
+
+
+def audio_format(url):
+    # Boosty's extractor reports named MP4 formats without codec/height metadata.
+    return "low/lowest/tiny" if boosty_url(url) else "bestaudio/best"
+
+
+def video_format(url):
+    if boosty_url(url):
+        return "low/medium/lowest"
+    return ("bv*[height<=720][vcodec^=avc1]/b[height<=720][vcodec^=avc1]" if CLOUD else "bv*[height<=720][vcodec^=avc1]/bv*[height<=720]/b[height<=720]")
 
 
 def catalog_ids(path=ROOT / "BebrisEnglish" / "catalog.json"):
@@ -51,7 +68,13 @@ def catalog_ids(path=ROOT / "BebrisEnglish" / "catalog.json"):
 
 
 def candidates(video_id, sources):
+    # In the cloud test, don't retry the already rejected YouTube source.
+    if CLOUD and "boosty" in sources and video_id in BOOSTY:
+        yield BOOSTY[video_id]
+        return
     for source in sources:
+        if source == "boosty" and video_id in BOOSTY:
+            yield BOOSTY[video_id]
         if source == "vk" and video_id in VK:
             yield VK[video_id]
         if source == "youtube":
@@ -76,7 +99,7 @@ def get_audio(video_id, ids, cache, sources):
                 subprocess.run([
                     "yt-dlp", "--ignore-config", "--no-playlist", "--no-progress", *extractor_options(),
                     "--socket-timeout", "15", "--retries", "1", "--fragment-retries", "1",
-                    "-f", "bestaudio/best", "-x", "--audio-format", "mp3",
+                    "-f", audio_format(url), "-x", "--audio-format", "mp3",
                     "--audio-quality", "64K", "-o", str(Path(tmp) / "lesson.%(ext)s"),
                     "--", url
                 ], check=True, timeout=180, stdout=subprocess.DEVNULL)
@@ -113,7 +136,7 @@ def get_video(video_id, ids, cache, sources):
                 subprocess.run([
                     "yt-dlp", "--ignore-config", "--no-playlist", "--no-progress", *extractor_options(),
                     "--socket-timeout", "15", "--retries", "1", "--fragment-retries", "1",
-                    "-f", ("bv*[height<=720][vcodec^=avc1]/b[height<=720][vcodec^=avc1]" if CLOUD else "bv*[height<=720][vcodec^=avc1]/bv*[height<=720]/b[height<=720]"),
+                    "-f", video_format(url),
                     "-o", str(directory / "source.%(ext)s"), "--", url
                 ], check=True, timeout=300, stdout=subprocess.DEVNULL)
                 inputs = [p for p in directory.glob("source.*") if p.is_file()]
@@ -281,7 +304,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
     parser.add_argument("--bind", default="0.0.0.0", help="Use 127.0.0.1 behind a private HTTPS proxy")
-    parser.add_argument("--sources", nargs="+", choices=["vk", "youtube"], default=["vk", "youtube"])
+    parser.add_argument("--sources", nargs="+", choices=["boosty", "vk", "youtube"], default=["boosty", "vk", "youtube"])
     args = parser.parse_args()
     if CLOUD and MEDIA_SOURCE not in ("drive", "extractor"):
         parser.error("Unknown BEBRIS_MEDIA_SOURCE")
