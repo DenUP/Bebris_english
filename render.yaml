@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: bebris-english-bridge
+    runtime: docker
+    plan: free
+    branch: master
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    envVars:
+      - key: BEBRIS_BRIDGE_TOKEN
+        sync: false
+      - key: BEBRIS_CLOUD
+        value: "1"

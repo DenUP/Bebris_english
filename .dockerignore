@@ -1,0 +1,6 @@
+**
+!Dockerfile
+!scripts/
+!scripts/audio_bridge.py
+!BebrisEnglish/
+!BebrisEnglish/catalog.json

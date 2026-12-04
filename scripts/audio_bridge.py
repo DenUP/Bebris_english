@@ -16,7 +16,13 @@ from threading import Lock, BoundedSemaphore
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-CACHE = Path.home() / ".cache" / "bebris-english"
+CACHE = Path(os.environ.get("BEBRIS_CACHE_DIR", str(Path.home() / ".cache" / "bebris-english")))
+CLOUD = os.environ.get("BEBRIS_CLOUD") == "1"
+CLOUD_LIMIT = 128 * 1024 * 1024
+
+def extractor_options():
+    # Bound source sizes; the cloud container uses Node for supported JS execution.
+    return ["--max-filesize", "128M", "--js-runtimes", "node"] if CLOUD else []
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 # Only an explicitly matched mirror is used. Never guess VK IDs.
 VK = {"EJEKg2lkjW4": "https://vk.com/video-227037029_456239110"}
@@ -50,13 +56,13 @@ def get_audio(video_id, ids, cache, sources):
                 output = Path(tmp) / "lesson.mp3"
                 # No credentials, DRM bypass, playlist expansion, or arbitrary URL input.
                 subprocess.run([
-                    "yt-dlp", "--ignore-config", "--no-playlist", "--no-progress",
+                    "yt-dlp", "--ignore-config", "--no-playlist", "--no-progress", *extractor_options(),
                     "--socket-timeout", "15", "--retries", "1", "--fragment-retries", "1",
                     "-f", "bestaudio/best", "-x", "--audio-format", "mp3",
                     "--audio-quality", "64K", "-o", str(Path(tmp) / "lesson.%(ext)s"),
                     "--", url
                 ], check=True, timeout=180, stdout=subprocess.DEVNULL)
-                if output.is_file() and output.stat().st_size > 0:
+                if output.is_file() and 0 < output.stat().st_size and (not CLOUD or output.stat().st_size <= CLOUD_LIMIT):
                     output.replace(target)
                     (cache / (video_id + ".source")).write_text(url, encoding="utf-8")
                     return target
@@ -82,9 +88,9 @@ def get_video(video_id, ids, cache, sources):
             with tempfile.TemporaryDirectory(dir=cache) as tmp:
                 directory = Path(tmp)
                 subprocess.run([
-                    "yt-dlp", "--ignore-config", "--no-playlist", "--no-progress",
+                    "yt-dlp", "--ignore-config", "--no-playlist", "--no-progress", *extractor_options(),
                     "--socket-timeout", "15", "--retries", "1", "--fragment-retries", "1",
-                    "-f", "bv*[height<=720][vcodec^=avc1]/bv*[height<=720]/b[height<=720]",
+                    "-f", ("bv*[height<=720][vcodec^=avc1]/b[height<=720][vcodec^=avc1]" if CLOUD else "bv*[height<=720][vcodec^=avc1]/bv*[height<=720]/b[height<=720]"),
                     "-o", str(directory / "source.%(ext)s"), "--", url
                 ], check=True, timeout=300, stdout=subprocess.DEVNULL)
                 inputs = [p for p in directory.glob("source.*") if p.is_file()]
@@ -95,6 +101,8 @@ def get_video(video_id, ids, cache, sources):
                     "ffprobe", "-v", "error", "-select_streams", "v:0",
                     "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", str(inputs[0])
                 ], text=True, timeout=15).strip()
+                if CLOUD and codec != "h264":
+                    continue  # Avoid expensive software transcoding on the free cloud instance.
                 encoding = ["-c:v", "copy"] if codec == "h264" else [
                     "-c:v", "libx264", "-preset", "fast", "-crf", "24", "-pix_fmt", "yuv420p"
                 ]
@@ -103,7 +111,7 @@ def get_video(video_id, ids, cache, sources):
                     "-map", "0:v:0", "-an", "-sn", "-dn", *encoding,
                     "-movflags", "+faststart", str(output)
                 ], check=True, timeout=420, stdout=subprocess.DEVNULL)
-                if output.is_file() and output.stat().st_size > 0:
+                if output.is_file() and 0 < output.stat().st_size and (not CLOUD or output.stat().st_size <= CLOUD_LIMIT):
                     output.replace(target)
                     return target
         except (subprocess.SubprocessError, OSError):
@@ -114,7 +122,7 @@ def get_video(video_id, ids, cache, sources):
 def make_handler(ids, cache, sources, token):
     lock = Lock()
     active = set()
-    audio_slots = BoundedSemaphore(2)
+    audio_slots = BoundedSemaphore(1 if CLOUD else 2)
     video_slots = BoundedSemaphore(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -123,7 +131,20 @@ def make_handler(ids, cache, sources, token):
             pass
 
         def do_GET(self):
-            path = urlsplit(self.path).path.split("/")
+            request_path = urlsplit(self.path).path
+            if request_path == "/healthz":
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            path = request_path.split("/")
+            if CLOUD:
+                # The public URL never contains the secret. Only an Authorization
+                # header is accepted in cloud mode; local legacy routes remain.
+                if not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + token):
+                    self.send_error(404)
+                    return
+                path = ["", token] + path[1:]
             if len(path) == 3 and hmac.compare_digest(path[1], token) and path[2] == "health":
                 self.send_response(200)
                 self.send_header("Content-Length", "0")
@@ -146,6 +167,7 @@ def make_handler(ids, cache, sources, token):
                     self.send_error(503, "Source busy; retry later")
                     return
                 active.add(job)
+            media = None
             try:
                 try:
                     media = get_video(video_id, ids, cache, sources) if is_video else get_audio(video_id, ids, cache, sources)
@@ -163,6 +185,11 @@ def make_handler(ids, cache, sources, token):
             except (BrokenPipeError, ConnectionResetError):
                 pass
             finally:
+                if CLOUD and media is not None:
+                    try:
+                        media.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 with lock:
                     active.discard(job)
                     slots.release()
@@ -172,7 +199,7 @@ def make_handler(ids, cache, sources, token):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
     parser.add_argument("--bind", default="0.0.0.0", help="Use 127.0.0.1 behind a private HTTPS proxy")
     parser.add_argument("--sources", nargs="+", choices=["vk", "youtube"], default=["vk", "youtube"])
     args = parser.parse_args()
@@ -181,23 +208,29 @@ def main():
             parser.error(f"Install {tool} first")
     ids = catalog_ids()
     CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    token_file = CACHE / "bridge-token"
-    if not token_file.exists():
-        fd = os.open(token_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "w") as stream:
-            stream.write(secrets.token_urlsafe(24))
-    token = token_file.read_text().strip()
+    if CLOUD:
+        token = os.environ.get("BEBRIS_BRIDGE_TOKEN", "").strip()
+    else:
+        token_file = CACHE / "bridge-token"
+        if not token_file.exists():
+            fd = os.open(token_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w") as stream:
+                stream.write(secrets.token_urlsafe(24))
+        token = token_file.read_text().strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", token):
-        raise ValueError("Invalid local token")
+        raise ValueError("Missing or invalid bridge token (32+ URL-safe characters)")
     try:
         local_name = subprocess.check_output(["scutil", "--get", "LocalHostName"], text=True).strip() + ".local"
     except (OSError, subprocess.SubprocessError):
         local_name = socket.gethostname()
     with ThreadingHTTPServer((args.bind, args.port), make_handler(ids, CACHE, args.sources, token)) as http:
-        print("Copy this private address into the iPhone app (same trusted Wi-Fi):", flush=True)
-        print(f"http://{local_name}:{args.port}/{token}", flush=True)
-        print("Keep this terminal open while downloading. Ctrl+C stops the server.", flush=True)
-        print("Use only sources you are allowed to download. Do not expose this HTTP port to the internet.", flush=True)
+        if CLOUD:
+            print(f"Bebris bridge listening on port {args.port}; private HTTPS access via hosting proxy.", flush=True)
+        else:
+            print("Copy this private address into the iPhone app (same trusted Wi-Fi):", flush=True)
+            print(f"http://{local_name}:{args.port}/{token}", flush=True)
+            print("Keep this terminal open while downloading. Ctrl+C stops the server.", flush=True)
+            print("Use only sources you are allowed to download. Do not expose this HTTP port to the internet.", flush=True)
         try:
             http.serve_forever()
         except KeyboardInterrupt:

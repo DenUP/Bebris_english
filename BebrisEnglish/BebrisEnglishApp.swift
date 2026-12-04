@@ -173,17 +173,37 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         transferFraction = total > 0 ? min(1, max(0, Double(written) / Double(total))) : nil
     }
 
+    // For cloud HTTPS addresses the last component of the saved base URL is
+    // the token. Send it as a header instead of exposing it in request paths.
+    private func bridgeRequest(_ url: URL) -> URLRequest {
+        guard url.scheme == "https",
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return URLRequest(url: url)
+        }
+        let parts = url.path.split(separator: "/")
+        guard parts.count >= 2,
+              String(parts[0]).range(of: "^[A-Za-z0-9_-]{32,}$", options: .regularExpression) != nil else {
+            return URLRequest(url: url)
+        }
+        components.path = "/" + parts.dropFirst().joined(separator: "/")
+        guard let endpoint = components.url else { return URLRequest(url: url) }
+        var request = URLRequest(url: endpoint)
+        request.setValue("Bearer " + String(parts[0]), forHTTPHeaderField: "Authorization")
+        return request
+    }
+
     private func checkBridge(_ mediaURL: URL) async throws {
         let healthURL = mediaURL.deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("health")
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 12
+        let cloud = healthURL.scheme == "https"
+        config.timeoutIntervalForRequest = cloud ? 100 : 8
+        config.timeoutIntervalForResource = cloud ? 110 : 12
         config.waitsForConnectivity = false
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
-        var request = URLRequest(url: healthURL)
-        request.timeoutInterval = 8
+        var request = bridgeRequest(healthURL)
+        request.timeoutInterval = cloud ? 100 : 8
         let (_, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               http.url?.host?.lowercased() == healthURL.host?.lowercased(),
@@ -321,7 +341,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             try await checkBridge(url)
             try ensureCurrent(token, lessonID: lessonID)
             transferStage = "Сервер скачивает и подготавливает видео"
-            var request = URLRequest(url: url)
+            var request = bridgeRequest(url)
             request.timeoutInterval = 180
             request.allowsCellularAccess = false
             let (temporary, response) = try await transfer(request, video: true, token: token, lessonID: lessonID)
@@ -612,7 +632,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             if automatic { try await checkBridge(url) }
             try ensureCurrent(token, lessonID: lessonID)
             transferStage = automatic ? "Сервер подготавливает аудио" : "Ожидаем ответ источника"
-            var request = URLRequest(url: url)
+            var request = automatic ? bridgeRequest(url) : URLRequest(url: url)
             request.timeoutInterval = 90
             let (temporary, response) = try await transfer(request, video: false, token: token, lessonID: lessonID)
             defer { try? fm.removeItem(at: temporary) }
@@ -1031,7 +1051,7 @@ struct PlayerView: View {
                 bridgeAddress = draftAddress.trimmingCharacters(in: .whitespacesAndNewlines)
                 retryNumber += 1
             }
-            Text(bridgeAddress.isEmpty ? "Скопируй адрес из терминала MacBook." : "Адрес сохранён. Локальная сеть или HTTPS.")
+            Text(bridgeAddress.isEmpty ? "Вставь личный адрес Render или адрес локального сервера." : "Адрес сохранён. Локальная сеть или HTTPS.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

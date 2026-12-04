@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 import subprocess
 import threading
-from urllib.request import urlopen
+from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 import audio_bridge as bridge
 
@@ -146,6 +146,39 @@ class BridgeTests(unittest.TestCase):
                 finally:
                     server.shutdown()
                     thread.join(3)
+
+    def test_cloud_health_and_header_auth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            video = "EJEKg2lkjW4"
+            token = "a" * 64
+            media = cache / "audio.mp3"
+            media.write_bytes(b"audio")
+            with patch.object(bridge, "CLOUD", True), patch.object(bridge, "get_audio", return_value=media):
+                handler = bridge.make_handler({video}, cache, ["youtube"], token)
+                with bridge.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    base = f"http://127.0.0.1:{server.server_port}"
+                    try:
+                        with urlopen(base + "/healthz", timeout=3) as response:
+                            self.assertEqual(response.status, 200)
+                        for path in ("/health", f"/{token}/health"):
+                            with self.assertRaises(HTTPError) as error:
+                                urlopen(base + path, timeout=3)
+                            self.assertEqual(error.exception.code, 404)
+                        headers = {"Authorization": "Bearer " + token}
+                        with urlopen(Request(base + "/health", headers=headers), timeout=3) as response:
+                            self.assertEqual(response.status, 200)
+                        with urlopen(Request(base + f"/audio/{video}.mp3", headers=headers), timeout=3) as response:
+                            self.assertEqual(response.read(), b"audio")
+                        with self.assertRaises(HTTPError) as error:
+                            urlopen(Request(base + "/audio/unknown.mp3", headers=headers), timeout=3)
+                        self.assertEqual(error.exception.code, 404)
+                    finally:
+                        server.shutdown()
+                        thread.join(3)
+            self.assertFalse(media.exists())
 
 
 if __name__ == "__main__":
