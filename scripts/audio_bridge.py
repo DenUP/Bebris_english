@@ -23,6 +23,10 @@ CACHE = Path(os.environ.get("BEBRIS_CACHE_DIR", str(Path.home() / ".cache" / "be
 CLOUD = os.environ.get("BEBRIS_CLOUD") == "1"
 CLOUD_LIMIT = 128 * 1024 * 1024
 MEDIA_SOURCE = os.environ.get("BEBRIS_MEDIA_SOURCE", "extractor")
+PUBLIC = os.environ.get("BEBRIS_PUBLIC_BETA") == "1"
+PUBLIC_JOBS = 12
+PUBLIC_BYTES = 256 * 1024 * 1024
+PUBLIC_REQUESTS = 3000
 
 
 def from_private_drive(video_id, kind, target):
@@ -252,6 +256,17 @@ def make_handler(ids, cache, sources, token):
     # media type for 10 minutes, so unattended jobs cannot fill the free disk.
     prepared = {}
     failed = {}
+    public_budget = {"day": -1, "jobs": 0, "bytes": 0, "requests": 0}
+
+    def budget_take(key, amount, limit):
+        # Called with lock held. Process-local UTC-day guard, not billing control.
+        day = int(time.time() // 86400)
+        if day != public_budget["day"]:
+            public_budget.update(day=day, jobs=0, bytes=0, requests=0)
+        if public_budget[key] + amount > limit:
+            return False
+        public_budget[key] += amount
+        return True
 
     def prepare(job, slots):
         kind, video_id = job
@@ -286,8 +301,21 @@ def make_handler(ids, cache, sources, token):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            path = request_path.split("/")
-            if CLOUD:
+            public = CLOUD and request_path.startswith("/public/")
+            if public:
+                if not PUBLIC or MEDIA_SOURCE != "extractor" or list(sources) != ["boosty"]:
+                    self.send_error(404)
+                    return
+                with lock:
+                    admitted = budget_take("requests", 1, PUBLIC_REQUESTS)
+                if not admitted:
+                    self.send_error(429, "Public beta request limit")
+                    return
+                self.connection.settimeout(30)
+                path = ["", token] + request_path.split("/")[2:]
+            else:
+                path = request_path.split("/")
+            if CLOUD and not public:
                 # The public URL never contains the secret. Only an Authorization
                 # header is accepted in cloud mode; local legacy routes remain.
                 if not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + token):
@@ -312,6 +340,9 @@ def make_handler(ids, cache, sources, token):
             if not name.endswith(suffix) or video_id not in ids:
                 self.send_error(404)
                 return
+            if public and video_id not in BOOSTY:
+                self.send_error(404, "Lesson not available in public catalog")
+                return
             job = (path[2], video_id)
             slots = video_slots if is_video else audio_slots
             if polling:
@@ -332,6 +363,9 @@ def make_handler(ids, cache, sources, token):
                         status = 502
                     elif not slots.acquire(blocking=False):
                         status = 503
+                    elif public and not budget_take("jobs", 1, PUBLIC_JOBS):
+                        slots.release()
+                        status = 429
                     else:
                         active.add(job)
                         Thread(target=prepare, args=(job, slots), daemon=True).start()
@@ -342,6 +376,9 @@ def make_handler(ids, cache, sources, token):
                 self.end_headers()
                 return
             with lock:
+                if public and (job not in prepared or not prepared[job][0].is_file()):
+                    self.send_error(409, "Prepare the lesson first")
+                    return
                 if job in active or not slots.acquire(blocking=False):
                     self.send_error(503, "Source busy; retry later")
                     return
@@ -349,7 +386,15 @@ def make_handler(ids, cache, sources, token):
             media = None
             try:
                 try:
-                    media = get_video(video_id, ids, cache, sources) if is_video else get_audio(video_id, ids, cache, sources)
+                    if public:
+                        media = prepared[job][0]
+                        with lock:
+                            allowed = budget_take("bytes", media.stat().st_size, PUBLIC_BYTES)
+                        if not allowed:
+                            self.send_error(429, "Public beta transfer limit")
+                            return
+                    else:
+                        media = get_video(video_id, ids, cache, sources) if is_video else get_audio(video_id, ids, cache, sources)
                 except (ValueError, RuntimeError, OSError):
                     self.send_error(502, "Audio source unavailable")
                     return
@@ -363,16 +408,17 @@ def make_handler(ids, cache, sources, token):
                 self.end_headers()
                 with media.open("rb") as stream:
                     shutil.copyfileobj(stream, self.wfile)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
                 pass
             finally:
-                if CLOUD and media is not None:
+                if CLOUD and not public and media is not None:
                     try:
                         media.unlink(missing_ok=True)
                     except OSError:
                         pass
                 with lock:
-                    prepared.pop(job, None)
+                    if not public:
+                        prepared.pop(job, None)
                     active.discard(job)
                     slots.release()
 

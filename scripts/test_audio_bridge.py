@@ -300,6 +300,52 @@ class BridgeTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     bridge.validate_boosty_duration("oo6HUQd7fnE", Path("test.mp4"))
 
+    def test_public_beta_limits_and_private_access(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            video = "oo6HUQd7fnE"
+            token = "z" * 64
+            media = cache / (video + ".m4a")
+            def make(*args):
+                media.write_bytes(b"audio")
+                return media
+            with patch.object(bridge, "CLOUD", True), patch.object(bridge, "PUBLIC", True), patch.object(bridge, "MEDIA_SOURCE", "extractor"), patch.object(bridge, "PUBLIC_JOBS", 1), patch.object(bridge, "PUBLIC_BYTES", 5), patch.object(bridge, "get_audio", side_effect=make):
+                handler = bridge.make_handler({video, "EJEKg2lkjW4", "jMCOyUgKhqU"}, cache, ["boosty"], token)
+                with bridge.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    base = f"http://127.0.0.1:{server.server_port}"
+                    def code(path, expected):
+                        try:
+                            with urlopen(base + path, timeout=3) as response:
+                                self.assertEqual(response.status, expected)
+                        except HTTPError as error:
+                            self.assertEqual(error.code, expected)
+                    try:
+                        code("/public/health", 200)
+                        code("/health", 404)
+                        code("/public/prepare/audio/jMCOyUgKhqU.mp3", 404)
+                        code("/public/audio/" + video + ".mp3", 409)
+                        code("/public/prepare/audio/" + video + ".mp3", 202)
+                        for _ in range(50):
+                            with urlopen(base + "/public/prepare/audio/" + video + ".mp3", timeout=3) as response:
+                                if response.status == 200:
+                                    break
+                            time.sleep(.02)
+                        else:
+                            self.fail("Preparation failed")
+                        code("/public/prepare/audio/EJEKg2lkjW4.mp3", 429)
+                        with urlopen(base + "/public/audio/" + video + ".mp3", timeout=3) as response:
+                            self.assertEqual(response.read(), b"audio")
+                        code("/public/audio/" + video + ".mp3", 429)
+                        with urlopen(Request(base + "/health", headers={"Authorization": "Bearer " + token}), timeout=3) as response:
+                            self.assertEqual(response.status, 200)
+                        with patch.object(bridge, "PUBLIC", False):
+                            code("/public/health", 404)
+                    finally:
+                        server.shutdown()
+                        thread.join(3)
+
 
 if __name__ == "__main__":
     unittest.main()
