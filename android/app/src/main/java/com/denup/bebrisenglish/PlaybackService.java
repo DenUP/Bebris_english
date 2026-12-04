@@ -86,6 +86,7 @@ public class PlaybackService extends Service {
             m.setWakeMode(this,PowerManager.PARTIAL_WAKE_LOCK);
             m.setDataSource(file.getAbsolutePath());
             m.setOnPreparedListener(p->{if(player!=p)return;ready=true;seek(pendingPosition);publish();});
+            m.setOnSeekCompleteListener(p->{if(player==p){pendingPosition=p.getCurrentPosition();save();publish();}});
             m.setOnCompletionListener(p->{if(player!=p)return;pause();seek(0);});
             m.setOnErrorListener((p,what,extra)->{if(player==p){ready=false;error="Ошибка воспроизведения";publish();}return true;});
             m.prepareAsync();
@@ -105,7 +106,7 @@ public class PlaybackService extends Service {
     private void pauseInternal(){if(playing())player.pause();save();publish();}
     void pause(){resumeOnGain=false;pauseInternal();if(manager!=null&&focus!=null)manager.abandonAudioFocusRequest(focus);}
     void stopPlayback(){pause();stopForeground(STOP_FOREGROUND_REMOVE);foreground=false;stopSelf();}
-    void seek(int ms){pendingPosition=Math.max(0,Math.min(ms,duration()));if(ready&&player!=null)player.seekTo(pendingPosition,MediaPlayer.SEEK_CLOSEST);save();publish();}
+    void seek(int ms){pendingPosition=Math.max(0,Math.min(ms,duration()));if(ready&&player!=null)player.seekTo(pendingPosition,MediaPlayer.SEEK_CLOSEST);if(lesson!=null)getSharedPreferences("progress",MODE_PRIVATE).edit().putInt("pos."+lesson.id,pendingPosition).apply();publish();}
     void speed(float value){speed=value;if(playing())player.setPlaybackParams(player.getPlaybackParams().setSpeed(value));publish();}
     void markA(){a=position();if(b<=a){b=-1;loop=false;}}
     void markB(){if(a>=0&&position()>a)b=position();}
