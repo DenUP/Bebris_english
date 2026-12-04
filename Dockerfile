@@ -8,6 +8,7 @@ WORKDIR /app
 COPY scripts/audio_bridge.py scripts/audio_bridge.py
 COPY scripts/drive_media.py scripts/drive_media.py
 COPY BebrisEnglish/catalog.json BebrisEnglish/catalog.json
+COPY BebrisEnglish/boosty_catalog.json BebrisEnglish/boosty_catalog.json
 COPY scripts/test_audio_bridge.py scripts/test_audio_bridge.py
 COPY scripts/test_drive_media.py scripts/test_drive_media.py
 RUN BEBRIS_CLOUD=0 python -m unittest discover -s scripts -p 'test_*.py'

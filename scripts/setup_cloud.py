@@ -109,6 +109,8 @@ def verify(token, position, health_only):
         codec = "aac" if mime == "audio/mp4" else "mp3"
         if not streams or streams[0].get("codec_name") != codec or duration <= 0:
             raise ValueError("Invalid audio stream.")
+        if abs(duration - entries[position-1]["seconds"]) > 2:
+            raise ValueError("Audio duration differs from catalog.")
         print(f"PASS: valid {codec.upper()} ({target.suffix}), {total:,} bytes, duration {duration:.1f} seconds.", flush=True)
 
 def main():

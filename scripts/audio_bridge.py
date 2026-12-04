@@ -3,6 +3,7 @@
 import argparse
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -40,8 +41,23 @@ def extractor_options():
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 # Only an explicitly matched mirror is used. Never guess VK IDs.
 VK = {"EJEKg2lkjW4": "https://vk.com/video-227037029_456239110"}
-# Pilot: exact title from the author's guide, confirmed by the user's -F output.
-BOOSTY = {"oo6HUQd7fnE": "https://boosty.to/englishplaylists/posts/6461480f-24fc-443c-bb13-789658d5ff5a"}
+# Only publications listed in the author's open lesson column are candidates.
+BOOSTY_POSTS = json.loads((ROOT / "BebrisEnglish" / "boosty_catalog.json").read_text(encoding="utf-8"))
+BOOSTY = {row["videoID"]: row["url"] for row in BOOSTY_POSTS}
+BOOSTY_SECONDS = {row["videoID"]: row["seconds"] for row in BOOSTY_POSTS}
+
+
+def validate_boosty_duration(video_id, file):
+    """Reject candidate recordings with an inconsistent timeline."""
+    expected = BOOSTY_SECONDS[video_id]
+    actual = float(subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=nw=1:nk=1", str(file)
+    ], text=True, timeout=15).strip())
+    if not math.isfinite(actual) or actual <= 0 or abs(actual - expected) > 2:
+        print(f"Boosty {video_id}: duration mismatch: {actual} vs {expected}", flush=True)
+        raise RuntimeError("Source duration does not match the catalog")
+    print(f"Boosty {video_id}: duration verified {actual:.2f} s (expected {expected})", flush=True)
 
 
 def boosty_url(url):
@@ -100,6 +116,7 @@ def prepare_boosty_audio(video_id, url, cache):
             source = inputs[0]
             print(f"audio {video_id}: source downloaded, {source.stat().st_size} bytes", flush=True)
             stage = "probe"
+            validate_boosty_duration(video_id, source)
             codec = subprocess.check_output([
                 "ffprobe", "-v", "error", "-select_streams", "a:0",
                 "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", str(source)
@@ -121,12 +138,13 @@ def prepare_boosty_audio(video_id, url, cache):
             ], check=True, timeout=180, stdout=subprocess.DEVNULL)
             if not output.is_file() or not 0 < output.stat().st_size <= CLOUD_LIMIT:
                 raise RuntimeError("Missing or oversized audio")
+            validate_boosty_duration(video_id, output)
             target = cache / (video_id + suffix)
             output.replace(target)
             (cache / (video_id + ".source")).write_text(url, encoding="utf-8")
             print(f"audio {video_id}: {suffix} ready, {target.stat().st_size} bytes", flush=True)
             return target
-        except (subprocess.SubprocessError, OSError, RuntimeError) as exc:
+        except (subprocess.SubprocessError, OSError, RuntimeError, ValueError) as exc:
             print(f"audio {video_id}: stage={stage}: {type(exc).__name__}", flush=True)
             raise RuntimeError("Boosty media preparation failed at " + stage) from None
 
@@ -198,6 +216,8 @@ def get_video(video_id, ids, cache, sources):
                 if len(inputs) != 1:
                     continue
                 output = directory / "picture.mp4"
+                if boosty_url(url):
+                    validate_boosty_duration(video_id, inputs[0])
                 codec = subprocess.check_output([
                     "ffprobe", "-v", "error", "-select_streams", "v:0",
                     "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", str(inputs[0])
@@ -213,9 +233,11 @@ def get_video(video_id, ids, cache, sources):
                     "-movflags", "+faststart", str(output)
                 ], check=True, timeout=420, stdout=subprocess.DEVNULL)
                 if output.is_file() and 0 < output.stat().st_size and (not CLOUD or output.stat().st_size <= CLOUD_LIMIT):
+                    if boosty_url(url):
+                        validate_boosty_duration(video_id, output)
                     output.replace(target)
                     return target
-        except (subprocess.SubprocessError, OSError) as exc:
+        except (subprocess.SubprocessError, OSError, RuntimeError, ValueError) as exc:
             print(f"video {video_id}: {source}: {type(exc).__name__}", flush=True)
             continue
     raise RuntimeError("No accessible authorized matching video source")
@@ -361,7 +383,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
     parser.add_argument("--bind", default="0.0.0.0", help="Use 127.0.0.1 behind a private HTTPS proxy")
-    parser.add_argument("--sources", nargs="+", choices=["boosty", "vk", "youtube"], default=["boosty", "vk", "youtube"])
+    parser.add_argument("--sources", nargs="+", choices=["boosty", "vk", "youtube"], default=["boosty"] if CLOUD else ["vk", "youtube"])
     args = parser.parse_args()
     if CLOUD and MEDIA_SOURCE not in ("drive", "extractor"):
         parser.error("Unknown BEBRIS_MEDIA_SOURCE")
@@ -373,6 +395,8 @@ def main():
         if not shutil.which(tool):
             parser.error(f"Install {tool} first")
     ids = catalog_ids()
+    if len(BOOSTY_POSTS) != len(BOOSTY) or not set(BOOSTY).issubset(ids):
+        parser.error("Invalid Boosty catalog")
     CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
     if CLOUD:
         token = os.environ.get("BEBRIS_BRIDGE_TOKEN", "").strip()

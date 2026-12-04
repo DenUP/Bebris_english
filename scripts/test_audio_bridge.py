@@ -230,7 +230,8 @@ class BridgeTests(unittest.TestCase):
         self.assertIn(video, bridge.catalog_ids())
         with patch.object(bridge, "CLOUD", True):
             self.assertEqual(list(bridge.candidates(video, ["boosty", "vk", "youtube"])), [url])
-            self.assertEqual(list(bridge.candidates("EJEKg2lkjW4", ["boosty", "vk"])), [bridge.VK["EJEKg2lkjW4"]])
+            self.assertEqual(list(bridge.candidates("EJEKg2lkjW4", ["boosty", "vk"])), [bridge.BOOSTY["EJEKg2lkjW4"]])
+            self.assertEqual(list(bridge.candidates("jMCOyUgKhqU", ["boosty"])), [])
         self.assertEqual(bridge.audio_format(url), "low/lowest/tiny")
         self.assertEqual(bridge.video_format(url), "low/medium/lowest")
 
@@ -247,7 +248,7 @@ class BridgeTests(unittest.TestCase):
                     self.assertEqual(args[0], "ffmpeg")
                     self.assertEqual(args[args.index("-c:a") + 1], "copy")
                     Path(args[-1]).write_bytes(b"audio")
-            with patch.object(bridge, "CLOUD", True), patch.object(bridge, "MEDIA_SOURCE", "extractor"), patch.object(bridge.subprocess, "run", side_effect=fake_run) as run, patch.object(bridge.subprocess, "check_output", return_value="aac"):
+            with patch.object(bridge, "CLOUD", True), patch.object(bridge, "MEDIA_SOURCE", "extractor"), patch.object(bridge.subprocess, "run", side_effect=fake_run) as run, patch.object(bridge.subprocess, "check_output", side_effect=["2095.9", "aac", "2095.9"]):
                 result = bridge.get_audio(video, {video}, cache, ["boosty", "youtube"])
                 self.assertEqual(result.suffix, ".m4a")
                 self.assertEqual(result.read_bytes(), b"audio")
@@ -275,6 +276,29 @@ class BridgeTests(unittest.TestCase):
                     finally:
                         server.shutdown()
                         thread.join(3)
+
+    def test_expanded_boosty_catalog(self):
+        self.assertEqual(len(bridge.BOOSTY_POSTS), 177)
+        self.assertEqual(len(bridge.BOOSTY), 177)
+        self.assertEqual(len(set(bridge.BOOSTY.values())), 177)
+        catalog = {row["videoID"]: row for row in json.loads((bridge.ROOT / "BebrisEnglish" / "catalog.json").read_text())}
+        for row in bridge.BOOSTY_POSTS:
+            self.assertEqual(catalog[row["videoID"]]["seconds"], row["seconds"])
+            self.assertEqual(catalog[row["videoID"]]["index"], row["index"])
+            self.assertLess(row["index"], 552)
+            self.assertRegex(row["url"], r"^https://boosty\.to/englishplaylists/posts/[0-9a-f-]{36}$")
+        self.assertIn("arCOcpSlsNE", bridge.BOOSTY)
+        self.assertIn("g54X7P-QMQ8", bridge.BOOSTY)
+        self.assertNotIn("3rBR7sKA4Eo", bridge.BOOSTY)
+
+    def test_boosty_duration_guard(self):
+        for value in ("2095.9", "2096"):
+            with patch.object(bridge.subprocess, "check_output", return_value=value):
+                bridge.validate_boosty_duration("oo6HUQd7fnE", Path("test.mp4"))
+        for value in ("2093", "0", "nan", "inf"):
+            with patch.object(bridge.subprocess, "check_output", return_value=value):
+                with self.assertRaises(RuntimeError):
+                    bridge.validate_boosty_duration("oo6HUQd7fnE", Path("test.mp4"))
 
 
 if __name__ == "__main__":
