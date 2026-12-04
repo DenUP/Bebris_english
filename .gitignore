@@ -8,3 +8,6 @@ xcuserdata/
 *.m4a
 *.mp4
 *.mov
+
+__pycache__/
+*.pyc

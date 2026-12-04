@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Private, allowlisted lesson audio bridge. Only use sources you may download."""
+import argparse
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+CACHE = Path.home() / ".cache" / "bebris-english"
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+# Only an explicitly matched mirror is used. Never guess VK IDs.
+VK = {"EJEKg2lkjW4": "https://vk.com/video-227037029_456239110"}
+
+
+def catalog_ids(path=ROOT / "BebrisEnglish" / "catalog.json"):
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    ids = {x["videoID"] for x in rows if isinstance(x.get("videoID"), str) and VIDEO_ID.fullmatch(x["videoID"])}
+    if len(rows) != 1033 or len(ids) != 1033:
+        raise ValueError("Expected complete catalog with 1033 unique video IDs")
+    return ids
+
+
+def candidates(video_id, sources):
+    for source in sources:
+        if source == "vk" and video_id in VK:
+            yield VK[video_id]
+        if source == "youtube":
+            yield "https://www.youtube.com/watch?v=" + video_id
+
+
+def get_audio(video_id, ids, cache, sources):
+    if video_id not in ids or not VIDEO_ID.fullmatch(video_id):
+        raise ValueError("Unknown lesson")
+    target = cache / (video_id + ".mp3")
+    if target.is_file() and target.stat().st_size > 0:
+        return target
+    for url in candidates(video_id, sources):
+        try:
+            with tempfile.TemporaryDirectory(dir=cache) as tmp:
+                output = Path(tmp) / "lesson.mp3"
+                # No credentials, DRM bypass, playlist expansion, or arbitrary URL input.
+                subprocess.run([
+                    "yt-dlp", "--ignore-config", "--no-playlist", "--no-progress",
+                    "--socket-timeout", "15", "--retries", "1", "--fragment-retries", "1",
+                    "-f", "bestaudio/best", "-x", "--audio-format", "mp3",
+                    "--audio-quality", "64K", "-o", str(Path(tmp) / "lesson.%(ext)s"),
+                    "--", url
+                ], check=True, timeout=180, stdout=subprocess.DEVNULL)
+                if output.is_file() and output.stat().st_size > 0:
+                    output.replace(target)
+                    return target
+        except (subprocess.SubprocessError, OSError):
+            continue
+    raise RuntimeError("No accessible authorized audio source")
+
+
+def make_handler(ids, cache, sources, token):
+    lock = Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            # The request path contains the secret; do not log it.
+            pass
+
+        def do_GET(self):
+            path = urlsplit(self.path).path.split("/")
+            if len(path) != 4 or not hmac.compare_digest(path[1], token) or path[2] != "audio":
+                self.send_error(404)
+                return
+            name = path[3]
+            video_id = name.removesuffix(".mp3")
+            if not name.endswith(".mp3") or video_id not in ids:
+                self.send_error(404)
+                return
+            if not lock.acquire(blocking=False):
+                self.send_error(503, "Another lesson is downloading")
+                return
+            try:
+                try:
+                    audio = get_audio(video_id, ids, cache, sources)
+                except (ValueError, RuntimeError, OSError):
+                    self.send_error(502, "Audio source unavailable")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Content-Length", str(audio.stat().st_size))
+                self.send_header("Content-Disposition", 'attachment; filename="' + video_id + '.mp3"')
+                self.send_header("Cache-Control", "private, no-store")
+                self.end_headers()
+                with audio.open("rb") as stream:
+                    shutil.copyfileobj(stream, self.wfile)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                lock.release()
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--bind", default="0.0.0.0", help="Use 127.0.0.1 behind a private HTTPS proxy")
+    parser.add_argument("--sources", nargs="+", choices=["vk", "youtube"], default=["vk", "youtube"])
+    args = parser.parse_args()
+    for tool in ("yt-dlp", "ffmpeg", "ffprobe"):
+        if not shutil.which(tool):
+            parser.error(f"Install {tool} first")
+    ids = catalog_ids()
+    CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    token_file = CACHE / "bridge-token"
+    if not token_file.exists():
+        fd = os.open(token_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            stream.write(secrets.token_urlsafe(24))
+    token = token_file.read_text().strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", token):
+        raise ValueError("Invalid local token")
+    try:
+        local_name = subprocess.check_output(["scutil", "--get", "LocalHostName"], text=True).strip() + ".local"
+    except (OSError, subprocess.SubprocessError):
+        local_name = socket.gethostname()
+    with ThreadingHTTPServer((args.bind, args.port), make_handler(ids, CACHE, args.sources, token)) as http:
+        print("Copy this private address into the iPhone app (same trusted Wi-Fi):", flush=True)
+        print(f"http://{local_name}:{args.port}/{token}", flush=True)
+        print("Keep this terminal open while downloading. Ctrl+C stops the server.", flush=True)
+        print("Use only sources you are allowed to download. Do not expose this HTTP port to the internet.", flush=True)
+        try:
+            http.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

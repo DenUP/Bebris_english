@@ -96,6 +96,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var resumeAfterInterruption = false
     private var lastSavedSecond = -1
     private let key = "BebrisEnglish.library.v1"
+    @Published private(set) var automaticStatus: String?
     private let fm = FileManager.default
     private var folder: URL {
         fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -134,6 +135,29 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     var selected: String { library.selected }
     var currentEntry: CatalogEntry? { CourseCatalog.byID[selected] }
     var currentTitle: String { title(for: selected) }
+
+    private func bridgeURL(_ address: String) -> URL? {
+        let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let base = URL(string: raw), let host = base.host?.lowercased(),
+              base.user == nil, base.password == nil, base.query == nil, base.fragment == nil,
+              let videoID = currentEntry?.videoID,
+              videoID.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil,
+              !isYouTube(host),
+              base.scheme == "https" || (base.scheme == "http" && (host.hasSuffix(".local") || host == "localhost")) else { return nil }
+        return base.appendingPathComponent("audio").appendingPathComponent(videoID + ".mp3")
+    }
+
+    func autoDownload(address: String) async {
+        guard !busy, !ready, currentEntry != nil, !Task.isCancelled else { return }
+        guard let url = bridgeURL(address) else {
+            automaticStatus = "Настрой адрес личного сервера загрузки (один раз)."
+            return
+        }
+        automaticStatus = "Получаем аудио урока…"
+        await download(url.absoluteString, automatic: true)
+        if Task.isCancelled { automaticStatus = nil }
+        else if ready { automaticStatus = nil }
+    }
     func title(for id: String) -> String { CourseCatalog.byID[id]?.displayTitle ?? "Урок " + id }
     var rate: Float { library.rate }
     var ready: Bool { player != nil }
@@ -159,6 +183,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         guard !busy, id != selected, library.lessons.contains(where: { $0.id == id }) else { return }
         pause()
         library.selected = id
+        automaticStatus = nil
         loadSelected()
         save()
     }
@@ -360,19 +385,22 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     // Only direct, authorized HTTPS media URLs. No YouTube extraction or DRM bypass.
-    func download(_ raw: String) async {
+    func download(_ raw: String, automatic: Bool = false) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
         do {
             guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
-                  !host.isEmpty, !isYouTube(host) else { throw MediaError.invalidURL }
-            let (temporary, response) = try await URLSession.shared.download(from: url)
+                  let host = url.host?.lowercased(), !host.isEmpty, !isYouTube(host),
+                  url.scheme == "https" || (automatic && url.scheme == "http" && (host.hasSuffix(".local") || host == "localhost")) else { throw MediaError.invalidURL }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = automatic ? 480 : 60
+            let (temporary, response) = try await URLSession.shared.download(for: request)
             defer { try? fm.removeItem(at: temporary) }
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let final = http.url, final.scheme?.lowercased() == "https",
-                  let finalHost = final.host?.lowercased(), !isYouTube(finalHost) else { throw MediaError.download }
+                  let final = http.url, let finalHost = final.host?.lowercased(), !isYouTube(finalHost),
+                  final.scheme == "https" || (automatic && final.scheme == "http" && finalHost == host),
+                  !automatic || finalHost == host else { throw MediaError.download }
             let ext = URL(fileURLWithPath: response.suggestedFilename ?? "").pathExtension.lowercased()
             let fallback = final.pathExtension.lowercased()
             let supported = ["mp3", "m4a", "aac", "wav", "aiff", "caf", "mp4", "mov", "m4v"]
@@ -381,8 +409,14 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             let staged = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(suffix)
             try fm.moveItem(at: temporary, to: staged)
             defer { try? fm.removeItem(at: staged) }
+            try Task.checkCancellation()
             try await installMedia(staged)
-        } catch { self.error = error.localizedDescription }
+            automaticStatus = nil
+        } catch {
+            if automatic {
+                automaticStatus = Task.isCancelled ? nil : "Не удалось получить аудио. Проверь сервер, Wi-Fi и доступность источника. " + error.localizedDescription
+            } else { self.error = error.localizedDescription }
+        }
     }
 
     private func isYouTube(_ host: String) -> Bool {
@@ -464,6 +498,10 @@ struct PlayerView: View {
     @State private var search = ""
     @State private var catalogOpen = false
     @State private var offlineOnly = false
+    @AppStorage("BebrisEnglish.autoDownload") private var autoDownloadEnabled = true
+    @AppStorage("BebrisEnglish.bridgeAddress") private var bridgeAddress = ""
+    @State private var draftAddress = ""
+    @State private var retryNumber = 0
 
     private var filteredLessons: [Lesson] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -557,6 +595,25 @@ struct PlayerView: View {
                         }
                     }.padding(20).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 24))
                     if model.busy { ProgressView("Подготовка аудио…") }
+                    if let status = model.automaticStatus, !model.ready {
+                        Text(status).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !model.ready, !bridgeAddress.isEmpty, model.currentEntry != nil {
+                        Button("Скачать урок автоматически") { retryNumber += 1 }
+                            .buttonStyle(.borderedProminent).disabled(model.busy || !autoDownloadEnabled)
+                    }
+                    DisclosureGroup("Настройки автозагрузки") {
+                        Toggle("Скачивать при открытии урока", isOn: $autoDownloadEnabled)
+                        SecureField("Адрес личного сервера", text: $draftAddress)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .textFieldStyle(.roundedBorder)
+                        Button("Сохранить адрес") {
+                            bridgeAddress = draftAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                            retryNumber += 1
+                        }
+                        Text(bridgeAddress.isEmpty ? "Скопируй адрес из терминала MacBook." : "Адрес сохранён. Локальная сеть или HTTPS.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.disabled(model.busy)
                     Button { requestMedia(download: false) } label: {
                         Label("Импорт из «Файлов»", systemImage: "folder")
                             .frame(maxWidth: .infinity, minHeight: 34)
@@ -584,6 +641,10 @@ struct PlayerView: View {
                     }
                 }.padding(16)
             }.navigationTitle("Bebris English").tint(.orange)
+        }
+        .onAppear { draftAddress = bridgeAddress }
+        .task(id: model.selected + "|" + bridgeAddress + "|" + String(autoDownloadEnabled) + "|" + String(retryNumber)) {
+            if autoDownloadEnabled { await model.autoDownload(address: bridgeAddress) }
         }
         .sheet(isPresented: $catalogOpen) {
             NavigationStack {
