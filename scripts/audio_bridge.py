@@ -15,11 +15,24 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock, BoundedSemaphore, Thread
 from urllib.parse import urlsplit
+from drive_media import fetch_media, DriveMediaError
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path(os.environ.get("BEBRIS_CACHE_DIR", str(Path.home() / ".cache" / "bebris-english")))
 CLOUD = os.environ.get("BEBRIS_CLOUD") == "1"
 CLOUD_LIMIT = 128 * 1024 * 1024
+MEDIA_SOURCE = os.environ.get("BEBRIS_MEDIA_SOURCE", "extractor")
+
+
+def from_private_drive(video_id, kind, target):
+    filename = video_id + (".mp3" if kind == "audio" else ".video.mp4")
+    print(f"{kind} {video_id}: reading private Drive", flush=True)
+    try:
+        return fetch_media(filename, target, os.environ.get("BEBRIS_DRIVE_FOLDER_ID", ""),
+                           os.environ.get("BEBRIS_DRIVE_SERVICE_ACCOUNT_JSON", ""), CLOUD_LIMIT)
+    except DriveMediaError as exc:
+        print(f"{kind} {video_id}: {exc}", flush=True)
+        raise
 
 def extractor_options():
     # Bound source sizes; the cloud container uses Node for supported JS execution.
@@ -51,6 +64,8 @@ def get_audio(video_id, ids, cache, sources):
     target = cache / (video_id + ".mp3")
     if target.is_file() and target.stat().st_size > 0:
         return target
+    if CLOUD and MEDIA_SOURCE == "drive":
+        return from_private_drive(video_id, "audio", target)
     for url in candidates(video_id, sources):
         source = urlsplit(url).hostname
         print(f'audio {video_id}: starting {source}', flush=True)
@@ -82,6 +97,8 @@ def get_video(video_id, ids, cache, sources):
     target = cache / (video_id + ".video.mp4")
     if target.is_file() and target.stat().st_size > 0:
         return target
+    if CLOUD and MEDIA_SOURCE == "drive":
+        return from_private_drive(video_id, "video", target)
     allowed = list(candidates(video_id, sources))
     source_file = cache / (video_id + ".source")
     if source_file.is_file():
@@ -266,6 +283,12 @@ def main():
     parser.add_argument("--bind", default="0.0.0.0", help="Use 127.0.0.1 behind a private HTTPS proxy")
     parser.add_argument("--sources", nargs="+", choices=["vk", "youtube"], default=["vk", "youtube"])
     args = parser.parse_args()
+    if CLOUD and MEDIA_SOURCE not in ("drive", "extractor"):
+        parser.error("Unknown BEBRIS_MEDIA_SOURCE")
+    if CLOUD and MEDIA_SOURCE == "drive" and (
+        not os.environ.get("BEBRIS_DRIVE_FOLDER_ID") or not os.environ.get("BEBRIS_DRIVE_SERVICE_ACCOUNT_JSON")
+    ):
+        parser.error("Private Drive configuration is incomplete")
     for tool in ("yt-dlp", "ffmpeg", "ffprobe"):
         if not shutil.which(tool):
             parser.error(f"Install {tool} first")

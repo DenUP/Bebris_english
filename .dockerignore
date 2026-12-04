@@ -2,5 +2,6 @@
 !Dockerfile
 !scripts/
 !scripts/audio_bridge.py
+!scripts/drive_media.py
 !BebrisEnglish/
 !BebrisEnglish/catalog.json
