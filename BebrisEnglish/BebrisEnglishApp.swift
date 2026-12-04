@@ -524,6 +524,13 @@ struct PlayerView: View {
         return String(format: "%d:%02d", s / 60, s % 60)
     }
 
+    private func openCatalog() {
+        // Always reveal the active lesson, even after using a search/filter.
+        search = ""
+        offlineOnly = false
+        catalogOpen = true
+    }
+
     private func requestMedia(download: Bool) {
         pendingDownload = download
         if model.ready { replaceConfirmation = true }
@@ -627,10 +634,6 @@ struct PlayerView: View {
                         Button("Скачать аудио") { requestMedia(download: true) }
                             .disabled(model.busy || sourceURL.isEmpty)
                     }
-                    Button { catalogOpen = true } label: {
-                        Label("Все видео · \(CourseCatalog.count)", systemImage: "list.bullet")
-                            .frame(maxWidth: .infinity, minHeight: 34)
-                    }.buttonStyle(.bordered).disabled(model.busy)
                     if !CourseCatalog.complete {
                         Text("Каталог пока неполный: неподтверждённые названия обозначены номерами позиций.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -640,48 +643,25 @@ struct PlayerView: View {
                             .disabled(model.busy)
                     }
                 }.padding(16)
-            }.navigationTitle("Bebris English").tint(.orange)
+            }
+            .navigationTitle("Bebris English")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(action: openCatalog) {
+                        Text("Все видео").fontWeight(.semibold)
+                    }
+                    .accessibilityHint("Открыть каталог и перейти к текущему уроку")
+                }
+            }
+            .navigationDestination(isPresented: $catalogOpen) {
+                catalogView
+            }
         }
+        .tint(.orange)
         .onAppear { draftAddress = bridgeAddress }
         .task(id: model.selected + "|" + bridgeAddress + "|" + String(autoDownloadEnabled) + "|" + String(retryNumber)) {
             if autoDownloadEnabled { await model.autoDownload(address: bridgeAddress) }
-        }
-        .sheet(isPresented: $catalogOpen) {
-            NavigationStack {
-                List {
-                    Toggle("Только скачанные", isOn: $offlineOnly)
-                    Section("Оранжевый плейлист") {
-                    ForEach(filteredLessons) { lesson in
-                        Button { model.select(lesson.id); catalogOpen = false } label: {
-                            HStack {
-                                Image(systemName: "headphones").font(.title2).frame(width: 40)
-                                VStack(alignment: .leading) {
-                                    Text(model.title(for: lesson.id)).foregroundStyle(.primary)
-                                    if let entry = CourseCatalog.byID[lesson.id] {
-                                        Text("№\(entry.index)" + (entry.seconds.map { " · " + clock(Double($0)) } ?? ""))
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Text(model.available(lesson) ? "Офлайн · " + clock(lesson.position) : "Не загружен")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if lesson.id == model.selected { Image(systemName: "checkmark.circle.fill") }
-                            }.padding(.vertical, 7)
-                        }.disabled(model.busy)
-                    }
-                    }
-                    Section("Свой урок") {
-                        HStack {
-                            TextField("Номер нового урока", text: $newLesson)
-                            Button("Добавить") { model.addLesson(newLesson); newLesson = ""; catalogOpen = false }
-                                .disabled(model.busy || newLesson.trimmingCharacters(in: .whitespaces).isEmpty)
-                        }
-                    }
-                }
-                .searchable(text: $search, prompt: "Название или позиция видео")
-                .navigationTitle("Все видео")
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { catalogOpen = false } } }
-            }.tint(.orange)
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .movie]) { result in
             switch result {
@@ -702,4 +682,103 @@ struct PlayerView: View {
             Button("Отмена", role: .cancel) {}
         }
     }
+
+    private var catalogView: some View {
+        ScrollViewReader { proxy in
+            List {
+                Toggle("Только скачанные", isOn: $offlineOnly)
+                if model.busy {
+                    Text("Идёт подготовка аудио. Выбор другого урока будет доступен после завершения.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Оранжевый плейлист · \(CourseCatalog.count)") {
+                    ForEach(filteredLessons) { lesson in
+                        catalogRow(lesson)
+                            .id(lesson.id)
+                            .listRowBackground(lesson.id == model.selected
+                                ? Color.orange.opacity(0.20) : Color.clear)
+                    }
+                }
+                Section("Свой урок") {
+                    HStack {
+                        TextField("Номер нового урока", text: $newLesson)
+                        Button("Добавить") {
+                            model.addLesson(newLesson)
+                            newLesson = ""
+                            catalogOpen = false
+                        }
+                        .disabled(model.busy || newLesson.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+            .searchable(text: $search, prompt: "Название или позиция видео")
+            .navigationTitle("Все видео")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        search = ""
+                        offlineOnly = false
+                        let selected = model.selected
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 150_000_000)
+                            guard catalogOpen, selected == model.selected,
+                                  search.isEmpty, !offlineOnly else { return }
+                            withAnimation { proxy.scrollTo(selected, anchor: .center) }
+                        }
+                    } label: {
+                        Image(systemName: "scope")
+                    }
+                    .accessibilityLabel("Перейти к текущему уроку")
+                }
+            }
+            .task {
+                // Wait for the List to be laid out; do not scroll again on playback ticks.
+                let selected = model.selected
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled, catalogOpen, selected == model.selected,
+                      search.isEmpty, !offlineOnly else { return }
+                proxy.scrollTo(selected, anchor: .center)
+            }
+        }
+    }
+
+    private func catalogRow(_ lesson: Lesson) -> some View {
+        let isCurrent = lesson.id == model.selected
+        return Button {
+            model.select(lesson.id)
+            catalogOpen = false
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: isCurrent ? "headphones.circle.fill" : "headphones")
+                    .font(.title2)
+                    .foregroundStyle(isCurrent ? Color.orange : Color.secondary)
+                    .frame(width: 32)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.title(for: lesson.id))
+                        .fontWeight(isCurrent ? .semibold : .regular)
+                        .foregroundStyle(isCurrent ? Color.orange : Color.primary)
+                    if let entry = CourseCatalog.byID[lesson.id] {
+                        Text("№\(entry.index)" + (entry.seconds.map { " · " + clock(Double($0)) } ?? ""))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if isCurrent {
+                        Label("Текущий урок", systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.orange)
+                    }
+                    Text(model.available(lesson) ? "Офлайн · " + clock(lesson.position) : "Не загружен")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if isCurrent { Image(systemName: "checkmark").foregroundStyle(Color.orange) }
+            }
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.busy)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+
 }
