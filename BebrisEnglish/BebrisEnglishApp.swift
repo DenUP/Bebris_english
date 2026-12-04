@@ -1,0 +1,538 @@
+import SwiftUI
+import AVFoundation
+import MediaPlayer
+import UniformTypeIdentifiers
+
+struct Lesson: Codable, Identifiable {
+    var id: String
+    var file: String?
+    var position: Double = 0
+}
+
+struct LibraryState: Codable {
+    var lessons = [Lesson(id: "5.1"), Lesson(id: "5.2"), Lesson(id: "6")]
+    var selected = "5.1"
+    var rate: Float = 1
+}
+
+enum MediaError: LocalizedError {
+    case unsupported, invalidURL, download, empty
+    var errorDescription: String? {
+        switch self {
+        case .unsupported: return "Не удалось открыть аудиодорожку. Попробуй MP3, M4A или MP4."
+        case .invalidURL: return "Нужна разрешённая прямая HTTPS-ссылка на медиафайл, не страница YouTube."
+        case .download: return "Не удалось скачать медиафайл."
+        case .empty: return "Аудиофайл пуст."
+        }
+    }
+}
+
+@MainActor
+final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    @Published private(set) var library: LibraryState
+    @Published private(set) var position: Double = 0
+    @Published private(set) var duration: Double = 0
+    @Published private(set) var playing = false
+    @Published private(set) var busy = false
+    @Published var error: String?
+    @Published private(set) var markerA: Double?
+    @Published private(set) var markerB: Double?
+    private var player: AVAudioPlayer?
+    private var timer: Timer?
+    private var resumeAfterInterruption = false
+    private var lastSavedSecond = -1
+    private let key = "BebrisEnglish.library.v1"
+    private let fm = FileManager.default
+    private var folder: URL {
+        fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Lessons", isDirectory: true)
+    }
+
+    override init() {
+        if let data = UserDefaults.standard.data(forKey: "BebrisEnglish.library.v1"),
+           let value = try? JSONDecoder().decode(LibraryState.self, from: data),
+           value.lessons.contains(where: { $0.id == value.selected }) {
+            library = value
+        } else {
+            library = LibraryState()
+        }
+        super.init()
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            var directory = folder
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try directory.setResourceValues(values)
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+        } catch { self.error = error.localizedDescription }
+        configureCommands()
+        NotificationCenter.default.addObserver(self, selector: #selector(interruption(_:)),
+            name: AVAudioSession.interruptionNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(routeChanged(_:)),
+            name: AVAudioSession.routeChangeNotification, object: nil)
+        loadSelected()
+        let t = Timer(timeInterval: 0.1, target: self, selector: #selector(tick),
+                      userInfo: nil, repeats: true)
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    var selected: String { library.selected }
+    var rate: Float { library.rate }
+    var ready: Bool { player != nil }
+    func available(_ lesson: Lesson) -> Bool {
+        guard let file = lesson.file else { return false }
+        return fm.fileExists(atPath: folder.appendingPathComponent(file).path)
+    }
+
+    func save() {
+        if let i = library.lessons.firstIndex(where: { $0.id == selected }) {
+            library.lessons[i].position = position
+        }
+        if let data = try? JSONEncoder().encode(library) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    func select(_ id: String) {
+        guard !busy, id != selected, library.lessons.contains(where: { $0.id == id }) else { return }
+        pause()
+        library.selected = id
+        loadSelected()
+        save()
+    }
+
+    func addLesson(_ raw: String) {
+        let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, !id.isEmpty, id.count <= 40 else { return }
+        if !library.lessons.contains(where: { $0.id == id }) {
+            library.lessons.append(Lesson(id: id))
+        }
+        select(id)
+        save()
+    }
+
+    private func loadSelected() {
+        player?.stop()
+        player = nil
+        playing = false
+        position = 0
+        duration = 0
+        markerA = nil
+        markerB = nil
+        lastSavedSecond = -1
+        defer { publishNowPlaying() }
+        guard let lesson = library.lessons.first(where: { $0.id == selected }),
+              available(lesson), let file = lesson.file else { return }
+        do {
+            let p = try AVAudioPlayer(contentsOf: folder.appendingPathComponent(file))
+            guard p.duration.isFinite, p.duration > 0 else { throw MediaError.empty }
+            p.delegate = self
+            p.enableRate = true
+            p.rate = rate
+            p.prepareToPlay()
+            duration = p.duration
+            position = min(max(lesson.position, 0), duration)
+            p.currentTime = position
+            player = p
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func play() {
+        guard let p = player else { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            if position >= duration - 0.1 { seek(0) }
+            p.rate = rate
+            playing = p.play()
+            if !playing { error = "Не удалось запустить воспроизведение." }
+            publishNowPlaying()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func pause() {
+        if playing, let p = player { position = p.currentTime }
+        player?.pause()
+        playing = false
+        save()
+        publishNowPlaying()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    func toggle() { playing ? pause() : play() }
+
+    func seek(_ seconds: Double) {
+        guard let p = player, seconds.isFinite else { return }
+        position = min(max(0, seconds), duration)
+        p.currentTime = position
+        save()
+        publishNowPlaying()
+    }
+
+    func skip(_ delta: Double) { seek(position + delta) }
+
+    func setRate(_ value: Float) {
+        guard [Float(0.75), 1, 1.25, 1.5].contains(value) else { return }
+        library.rate = value
+        player?.rate = value
+        save()
+        publishNowPlaying()
+    }
+
+    func markA() {
+        guard ready else { return }
+        markerA = position
+        markerB = nil
+    }
+    func markB() {
+        guard let a = markerA, position >= a + 0.5 else {
+            error = "Точка B должна быть хотя бы на 0,5 секунды позже A."
+            return
+        }
+        markerB = position
+        seek(a)
+    }
+    func clearLoop() { markerA = nil; markerB = nil }
+
+    @objc private func tick() {
+        guard playing, let p = player else { return }
+        position = p.currentTime
+        if let a = markerA, let b = markerB, position >= b { seek(a) }
+        let second = Int(position)
+        if second != lastSavedSecond { lastSavedSecond = second; save() }
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        guard player === self.player else { return }
+        playing = false
+        if flag, let a = markerA, markerB != nil {
+            seek(a)
+            play()
+            return
+        }
+        if flag { position = duration }
+        save()
+        publishNowPlaying()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    @objc private func interruption(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        if type == .began {
+            resumeAfterInterruption = playing
+            if playing, let p = player { position = p.currentTime }
+            player?.pause()
+            playing = false
+            save()
+            publishNowPlaying()
+        } else {
+            let options = AVAudioSession.InterruptionOptions(rawValue:
+                note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            let resume = resumeAfterInterruption && options.contains(.shouldResume)
+            resumeAfterInterruption = false
+            if resume { play() }
+        }
+    }
+
+    @objc private func routeChanged(_ note: Notification) {
+        if let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+           AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable, playing {
+            pause()
+        }
+    }
+
+    private func publishNowPlaying() {
+        let c = MPRemoteCommandCenter.shared()
+        c.playCommand.isEnabled = ready
+        c.pauseCommand.isEnabled = ready
+        c.togglePlayPauseCommand.isEnabled = ready
+        c.skipForwardCommand.isEnabled = ready
+        c.skipBackwardCommand.isEnabled = ready
+        c.changePlaybackPositionCommand.isEnabled = ready
+        guard ready else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: "Урок " + selected,
+            MPMediaItemPropertyArtist: "Bebris English",
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
+            MPNowPlayingInfoPropertyPlaybackRate: playing ? rate : 0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: rate,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
+        ]
+    }
+
+    private func configureCommands() {
+        let c = MPRemoteCommandCenter.shared()
+        c.skipForwardCommand.preferredIntervals = [10]
+        c.skipBackwardCommand.preferredIntervals = [10]
+        c.playCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.play() }; return .success
+        }
+        c.pauseCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.pause() }; return .success
+        }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.toggle() }; return .success
+        }
+        c.skipForwardCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.skip(10) }; return .success
+        }
+        c.skipBackwardCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.skip(-10) }; return .success
+        }
+        c.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let time = e.positionTime
+            DispatchQueue.main.async { self?.seek(time) }; return .success
+        }
+    }
+
+    func importFile(_ url: URL) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        do { try await installMedia(url) }
+        catch { self.error = error.localizedDescription }
+    }
+
+    // Only direct, authorized HTTPS media URLs. No YouTube extraction or DRM bypass.
+    func download(_ raw: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
+                  !host.isEmpty, !isYouTube(host) else { throw MediaError.invalidURL }
+            let (temporary, response) = try await URLSession.shared.download(from: url)
+            defer { try? fm.removeItem(at: temporary) }
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let final = http.url, final.scheme?.lowercased() == "https",
+                  let finalHost = final.host?.lowercased(), !isYouTube(finalHost) else { throw MediaError.download }
+            let ext = URL(fileURLWithPath: response.suggestedFilename ?? "").pathExtension.lowercased()
+            let fallback = final.pathExtension.lowercased()
+            let supported = ["mp3", "m4a", "aac", "wav", "aiff", "caf", "mp4", "mov", "m4v"]
+            let suffix = supported.contains(ext) ? ext : fallback
+            guard supported.contains(suffix) else { throw MediaError.unsupported }
+            let staged = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(suffix)
+            try fm.moveItem(at: temporary, to: staged)
+            defer { try? fm.removeItem(at: staged) }
+            try await installMedia(staged)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func isYouTube(_ host: String) -> Bool {
+        ["youtube.com", "youtu.be", "googlevideo.com", "youtube-nocookie.com"].contains {
+            host == $0 || host.hasSuffix("." + $0)
+        }
+    }
+
+    private func installMedia(_ source: URL) async throws {
+        let ext = source.pathExtension.lowercased()
+        let direct = ["mp3", "m4a", "aac", "wav", "aiff", "caf"].contains(ext)
+        let filename = UUID().uuidString + "." + (direct ? ext : "m4a")
+        let destination = folder.appendingPathComponent(filename)
+        var committed = false
+        defer { if !committed { try? fm.removeItem(at: destination) } }
+        if direct {
+            try fm.copyItem(at: source, to: destination)
+        } else {
+            let asset = AVURLAsset(url: source)
+            guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A),
+                  exporter.supportedFileTypes.contains(.m4a) else { throw MediaError.unsupported }
+            exporter.outputURL = destination
+            exporter.outputFileType = .m4a
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                exporter.exportAsynchronously {
+                    if exporter.status == .completed { continuation.resume() }
+                    else { continuation.resume(throwing: exporter.error ?? MediaError.unsupported) }
+                }
+            }
+        }
+        let check = try AVAudioPlayer(contentsOf: destination)
+        guard check.duration.isFinite, check.duration > 0 else { throw MediaError.empty }
+        try fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                             ofItemAtPath: destination.path)
+        guard let i = library.lessons.firstIndex(where: { $0.id == selected }) else { return }
+        pause()
+        let old = library.lessons[i].file
+        library.lessons[i].file = filename
+        library.lessons[i].position = 0
+        loadSelected()
+        save()
+        committed = true
+        if let old = old { try? fm.removeItem(at: folder.appendingPathComponent(old)) }
+    }
+
+    func removeCurrent() {
+        guard !busy, let i = library.lessons.firstIndex(where: { $0.id == selected }) else { return }
+        pause()
+        if let file = library.lessons[i].file {
+            do {
+                let url = folder.appendingPathComponent(file)
+                if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
+            } catch { self.error = error.localizedDescription; return }
+        }
+        library.lessons[i].file = nil
+        library.lessons[i].position = 0
+        loadSelected()
+        save()
+    }
+}
+
+@main
+struct BebrisEnglishApp: App {
+    @StateObject private var model = LessonPlayer()
+    @Environment(\.scenePhase) private var phase
+    var body: some Scene {
+        WindowGroup {
+            PlayerView(model: model)
+                .preferredColorScheme(.dark)
+                .onChange(of: phase) { _ in model.save() }
+        }
+    }
+}
+
+struct PlayerView: View {
+    @ObservedObject var model: LessonPlayer
+    @State private var importing = false
+    @State private var newLesson = ""
+    @State private var sourceURL = ""
+    @State private var removeConfirmation = false
+    @State private var replaceConfirmation = false
+    @State private var pendingDownload = false
+    @State private var sliderValue = 0.0
+    @State private var scrubbing = false
+
+    private func clock(_ value: Double) -> String {
+        let s = Int(max(0, value))
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    private func requestMedia(download: Bool) {
+        pendingDownload = download
+        if model.ready { replaceConfirmation = true }
+        else { beginMedia() }
+    }
+    private func beginMedia() {
+        if pendingDownload {
+            let link = sourceURL
+            Task { await model.download(link) }
+        } else { importing = true }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 15) {
+                        Text("Текущий урок").font(.subheadline).foregroundStyle(.secondary)
+                        Text("Урок " + model.selected).font(.largeTitle.bold())
+                        Text("Оранжевый плейлист").foregroundStyle(.secondary)
+                        Label(model.ready ? "Доступен без интернета" : "Файл ещё не добавлен",
+                              systemImage: model.ready ? "checkmark.circle.fill" : "arrow.down.circle")
+                            .foregroundStyle(model.ready ? Color.green : Color.secondary)
+                        Slider(value: Binding(get: { scrubbing ? sliderValue : model.position },
+                                              set: { sliderValue = $0 }),
+                               in: 0...max(1, model.duration),
+                               onEditingChanged: { editing in
+                            if editing { sliderValue = model.position; scrubbing = true }
+                            else { model.seek(sliderValue); scrubbing = false }
+                        }).disabled(!model.ready)
+                        HStack {
+                            Text(clock(scrubbing ? sliderValue : model.position))
+                            Spacer()
+                            Text(clock(model.duration))
+                        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        HStack(spacing: 36) {
+                            Button { model.skip(-10) } label: {
+                                Image(systemName: "gobackward.10").font(.largeTitle)
+                            }.accessibilityLabel("Назад на 10 секунд")
+                            Button { model.toggle() } label: {
+                                Image(systemName: model.playing ? "pause.circle.fill" : "play.circle.fill")
+                                    .font(.system(size: 66))
+                            }.accessibilityLabel(model.playing ? "Пауза" : "Воспроизвести")
+                            Button { model.skip(10) } label: {
+                                Image(systemName: "goforward.10").font(.largeTitle)
+                            }.accessibilityLabel("Вперёд на 10 секунд")
+                        }.frame(maxWidth: .infinity).disabled(!model.ready)
+                        HStack {
+                            Menu {
+                                ForEach([Float(0.75), 1, 1.25, 1.5], id: \.self) { value in
+                                    Button(String(format: "%.2g×", value)) { model.setRate(value) }
+                                }
+                            } label: { Label(String(format: "%.2f×", model.rate), systemImage: "speedometer") }
+                            Spacer()
+                            Button("A") { model.markA() }
+                            Button("B") { model.markB() }.disabled(model.markerA == nil)
+                            Button { model.clearLoop() } label: { Image(systemName: "repeat").accessibilityLabel("Выключить повтор") }
+                        }.buttonStyle(.bordered).disabled(!model.ready)
+                        if let a = model.markerA {
+                            Text("Повтор: " + clock(a) + " – " + (model.markerB.map { clock($0) } ?? "…"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.padding(20).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 24))
+                    if model.busy { ProgressView("Подготовка аудио…") }
+                    Button { requestMedia(download: false) } label: {
+                        Label("Импорт из «Файлов»", systemImage: "folder")
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                    }.buttonStyle(.borderedProminent).disabled(model.busy)
+                    DisclosureGroup("Скачать по прямой ссылке") {
+                        TextField("https://…/lesson.mp3", text: $sourceURL)
+                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .textFieldStyle(.roundedBorder)
+                        Text("Только разрешённая ссылка на сам медиафайл, не на YouTube.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Скачать аудио") { requestMedia(download: true) }
+                            .disabled(model.busy || sourceURL.isEmpty)
+                    }
+                    Text("Мои уроки").font(.title2.bold())
+                    ForEach(model.library.lessons) { lesson in
+                        Button { model.select(lesson.id) } label: {
+                            HStack {
+                                Image(systemName: "headphones").font(.title2).frame(width: 40)
+                                VStack(alignment: .leading) {
+                                    Text("Урок " + lesson.id).foregroundStyle(.primary)
+                                    Text(model.available(lesson) ? "Офлайн · " + clock(lesson.position) : "Не загружен")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if lesson.id == model.selected { Image(systemName: "checkmark.circle.fill") }
+                            }.padding(.vertical, 7)
+                        }.disabled(model.busy)
+                    }
+                    HStack {
+                        TextField("Номер нового урока", text: $newLesson).textFieldStyle(.roundedBorder)
+                        Button("Добавить") { model.addLesson(newLesson); newLesson = "" }
+                            .disabled(model.busy || newLesson.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    if model.ready {
+                        Button("Удалить аудио текущего урока", role: .destructive) { removeConfirmation = true }
+                            .disabled(model.busy)
+                    }
+                }.padding(16)
+            }.navigationTitle("Bebris English").tint(.orange)
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .movie]) { result in
+            switch result {
+            case .success(let url): Task { await model.importFile(url) }
+            case .failure(let error): model.error = error.localizedDescription
+            }
+        }
+        .alert("Не удалось выполнить действие", isPresented: Binding(get: { model.error != nil },
+            set: { if !$0 { model.error = nil } })) {
+            Button("OK") { model.error = nil }
+        } message: { Text(model.error ?? "") }
+        .confirmationDialog("Удалить локальный файл? Позиция сбросится.", isPresented: $removeConfirmation, titleVisibility: .visible) {
+            Button("Удалить", role: .destructive) { model.removeCurrent() }
+            Button("Отмена", role: .cancel) {}
+        }
+        .confirmationDialog("Заменить аудио урока? Позиция сбросится.", isPresented: $replaceConfirmation, titleVisibility: .visible) {
+            Button("Заменить", role: .destructive) { beginMedia() }
+            Button("Отмена", role: .cancel) {}
+        }
+    }
+}

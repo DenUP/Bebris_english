@@ -1,0 +1,10 @@
+DerivedData/
+.build/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+*.ipa
+*.mp3
+*.m4a
+*.mp4
+*.mov
