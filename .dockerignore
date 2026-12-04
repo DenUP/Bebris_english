@@ -3,5 +3,7 @@
 !scripts/
 !scripts/audio_bridge.py
 !scripts/drive_media.py
+!scripts/test_audio_bridge.py
+!scripts/test_drive_media.py
 !BebrisEnglish/
 !BebrisEnglish/catalog.json

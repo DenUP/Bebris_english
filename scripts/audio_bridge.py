@@ -81,6 +81,56 @@ def candidates(video_id, sources):
             yield "https://www.youtube.com/watch?v=" + video_id
 
 
+def prepare_boosty_audio(video_id, url, cache):
+    """Separate the download and processing stages; copy native audio if possible."""
+    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+        directory = Path(tmp)
+        stage = "download"
+        try:
+            print(f"audio {video_id}: downloading source MP4", flush=True)
+            subprocess.run([
+                "yt-dlp", "--ignore-config", "--no-playlist", "--no-progress",
+                *extractor_options(), "--socket-timeout", "15", "--retries", "1",
+                "--fragment-retries", "1", "-f", audio_format(url),
+                "-o", str(directory / "source.%(ext)s"), "--", url
+            ], check=True, timeout=180, stdout=subprocess.DEVNULL)
+            inputs = list(directory.glob("source.mp4"))
+            if len(inputs) != 1 or not 0 < inputs[0].stat().st_size <= CLOUD_LIMIT:
+                raise RuntimeError("Missing or oversized source MP4")
+            source = inputs[0]
+            print(f"audio {video_id}: source downloaded, {source.stat().st_size} bytes", flush=True)
+            stage = "probe"
+            codec = subprocess.check_output([
+                "ffprobe", "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", str(source)
+            ], text=True, timeout=15).strip()
+            if not codec:
+                raise RuntimeError("No audio stream")
+            stage = "audio processing"
+            # AAC is natively playable on iOS. Avoid expensive lossy re-encoding.
+            suffix = ".m4a" if codec == "aac" else ".mp3"
+            copy = codec in ("aac", "mp3")
+            encoding = ["-c:a", "copy"] if copy else ["-c:a", "libmp3lame", "-b:a", "64k"]
+            output = directory / ("audio" + suffix)
+            flags = ["-movflags", "+faststart"] if suffix == ".m4a" else []
+            print(f"audio {video_id}: codec={codec}, operation={'copy' if copy else 'encode'}", flush=True)
+            subprocess.run([
+                "ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "1",
+                "-i", str(source), "-map", "0:a:0", "-vn", "-sn", "-dn",
+                *encoding, *flags, str(output)
+            ], check=True, timeout=180, stdout=subprocess.DEVNULL)
+            if not output.is_file() or not 0 < output.stat().st_size <= CLOUD_LIMIT:
+                raise RuntimeError("Missing or oversized audio")
+            target = cache / (video_id + suffix)
+            output.replace(target)
+            (cache / (video_id + ".source")).write_text(url, encoding="utf-8")
+            print(f"audio {video_id}: {suffix} ready, {target.stat().st_size} bytes", flush=True)
+            return target
+        except (subprocess.SubprocessError, OSError, RuntimeError) as exc:
+            print(f"audio {video_id}: stage={stage}: {type(exc).__name__}", flush=True)
+            raise RuntimeError("Boosty media preparation failed at " + stage) from None
+
+
 def get_audio(video_id, ids, cache, sources):
     if video_id not in ids or not VIDEO_ID.fullmatch(video_id):
         raise ValueError("Unknown lesson")
@@ -89,6 +139,11 @@ def get_audio(video_id, ids, cache, sources):
         return target
     if CLOUD and MEDIA_SOURCE == "drive":
         return from_private_drive(video_id, "audio", target)
+    if CLOUD and "boosty" in sources and video_id in BOOSTY:
+        m4a = cache / (video_id + ".m4a")
+        if m4a.is_file() and 0 < m4a.stat().st_size <= CLOUD_LIMIT:
+            return m4a
+        return prepare_boosty_audio(video_id, BOOSTY[video_id], cache)
     for url in candidates(video_id, sources):
         source = urlsplit(url).hostname
         print(f'audio {video_id}: starting {source}', flush=True)
@@ -277,9 +332,11 @@ def make_handler(ids, cache, sources, token):
                     self.send_error(502, "Audio source unavailable")
                     return
                 self.send_response(200)
-                self.send_header("Content-Type", "video/mp4" if is_video else "audio/mpeg")
+                actual_suffix = ".m4a" if not is_video and media.suffix.lower() == ".m4a" else suffix
+                mime = "video/mp4" if is_video else ("audio/mp4" if actual_suffix == ".m4a" else "audio/mpeg")
+                self.send_header("Content-Type", mime)
                 self.send_header("Content-Length", str(media.stat().st_size))
-                self.send_header("Content-Disposition", 'attachment; filename="' + video_id + suffix + '"')
+                self.send_header("Content-Disposition", 'attachment; filename="' + video_id + actual_suffix + '"')
                 self.send_header("Cache-Control", "private, no-store")
                 self.end_headers()
                 with media.open("rb") as stream:

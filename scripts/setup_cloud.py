@@ -81,28 +81,35 @@ def verify(token, position, health_only):
     else:
         raise TimeoutError("Server preparation deadline exceeded")
     with tempfile.TemporaryDirectory() as directory:
-        target = Path(directory) / "lesson.mp3"
         total = 0
-        with request("/audio/" + video_id + ".mp3", token, 100) as response, target.open("wb") as file:
-            if response.headers.get_content_type() != "audio/mpeg":
-                raise ValueError("Response is not MP3.")
-            while chunk := response.read(65536):
-                total += len(chunk)
-                if total > 128 * 1024 * 1024:
-                    raise ValueError("Response exceeds size limit.")
-                file.write(chunk)
+        with request("/audio/" + video_id + ".mp3", token, 100) as response:
+            mime = response.headers.get_content_type()
+            suffixes = {"audio/mpeg": ".mp3", "audio/mp4": ".m4a"}
+            if mime not in suffixes:
+                raise ValueError("Response is not supported audio.")
+            target = Path(directory) / ("lesson" + suffixes[mime])
+            with target.open("wb") as file:
+                while chunk := response.read(65536):
+                    total += len(chunk)
+                    if total > 128 * 1024 * 1024:
+                        raise ValueError("Response exceeds size limit.")
+                    file.write(chunk)
+            expected = response.headers.get("Content-Length")
+            if expected is not None and total != int(expected):
+                raise ValueError("Incomplete download.")
         if not total:
             raise ValueError("Empty file.")
         if not shutil.which("ffprobe"):
-            print(f"Received {total:,} bytes of audio/mpeg; ffprobe unavailable, decoding not verified.")
+            print(f"Received {total:,} bytes of {mime}; ffprobe unavailable, decoding not verified.")
             return
         probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name:format=duration", "-of", "json", str(target)], capture_output=True, text=True, timeout=30, check=True)
         data = json.loads(probe.stdout)
         streams = data.get("streams", [])
         duration = float(data.get("format", {}).get("duration", 0))
-        if not streams or streams[0].get("codec_name") != "mp3" or duration <= 0:
-            raise ValueError("Invalid MP3 stream.")
-        print(f"PASS: valid MP3, {total:,} bytes, duration {duration:.1f} seconds.", flush=True)
+        codec = "aac" if mime == "audio/mp4" else "mp3"
+        if not streams or streams[0].get("codec_name") != codec or duration <= 0:
+            raise ValueError("Invalid audio stream.")
+        print(f"PASS: valid {codec.upper()} ({target.suffix}), {total:,} bytes, duration {duration:.1f} seconds.", flush=True)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

@@ -239,11 +239,42 @@ class BridgeTests(unittest.TestCase):
             cache = Path(tmp)
             video = "oo6HUQd7fnE"
             def fake_run(args, **kwargs):
-                self.assertEqual(args[args.index("-f") + 1], "low/lowest/tiny")
-                self.assertEqual(args[-1], bridge.BOOSTY[video])
-                Path(args[args.index("-o") + 1].replace("%(ext)s", "mp3")).write_bytes(b"audio")
-            with patch.object(bridge, "CLOUD", True), patch.object(bridge, "MEDIA_SOURCE", "extractor"), patch.object(bridge.subprocess, "run", side_effect=fake_run):
-                self.assertEqual(bridge.get_audio(video, {video}, cache, ["boosty", "youtube"]).read_bytes(), b"audio")
+                if args[0] == "yt-dlp":
+                    self.assertEqual(args[args.index("-f") + 1], "low/lowest/tiny")
+                    self.assertEqual(args[-1], bridge.BOOSTY[video])
+                    Path(args[args.index("-o") + 1].replace("%(ext)s", "mp4")).write_bytes(b"video")
+                else:
+                    self.assertEqual(args[0], "ffmpeg")
+                    self.assertEqual(args[args.index("-c:a") + 1], "copy")
+                    Path(args[-1]).write_bytes(b"audio")
+            with patch.object(bridge, "CLOUD", True), patch.object(bridge, "MEDIA_SOURCE", "extractor"), patch.object(bridge.subprocess, "run", side_effect=fake_run) as run, patch.object(bridge.subprocess, "check_output", return_value="aac"):
+                result = bridge.get_audio(video, {video}, cache, ["boosty", "youtube"])
+                self.assertEqual(result.suffix, ".m4a")
+                self.assertEqual(result.read_bytes(), b"audio")
+                self.assertEqual(bridge.get_audio(video, {video}, cache, ["boosty", "youtube"]), result)
+                self.assertEqual(run.call_count, 2)
+
+    def test_cloud_m4a_response(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            video = "oo6HUQd7fnE"
+            token = "c" * 64
+            media = cache / (video + ".m4a")
+            media.write_bytes(b"audio")
+            with patch.object(bridge, "CLOUD", True), patch.object(bridge, "get_audio", return_value=media):
+                handler = bridge.make_handler({video}, cache, ["boosty"], token)
+                with bridge.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    try:
+                        url = f"http://127.0.0.1:{server.server_port}/audio/{video}.mp3"
+                        with urlopen(Request(url, headers={"Authorization": "Bearer " + token}), timeout=3) as response:
+                            self.assertEqual(response.headers.get_content_type(), "audio/mp4")
+                            self.assertIn(video + ".m4a", response.headers["Content-Disposition"])
+                            self.assertEqual(response.read(), b"audio")
+                    finally:
+                        server.shutdown()
+                        thread.join(3)
 
 
 if __name__ == "__main__":
