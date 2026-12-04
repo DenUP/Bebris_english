@@ -5,18 +5,24 @@
 # Bebris English
 
 **Английский в твоём ритме.**<br>
-Неофициальное приложение для iPhone по урокам Александра Бебриса.<br>
+Неофициальное приложение для iPhone и Android по урокам Александра Бебриса.<br>
 Слушай, смотри и продолжай обучение даже без интернета.
 
 [![iOS](https://img.shields.io/badge/iOS-16%2B-FF8A2A?style=flat-square&logo=apple&logoColor=white)](https://developer.apple.com/ios/)
 [![SwiftUI](https://img.shields.io/badge/SwiftUI-Native-FF8A2A?style=flat-square&logo=swift&logoColor=white)](https://developer.apple.com/xcode/swiftui/)
 [![License](https://img.shields.io/badge/License-MIT-FF8A2A?style=flat-square)](LICENSE)
-![Version](https://img.shields.io/badge/Version-0.9-FF8A2A?style=flat-square)
+![iOS version](https://img.shields.io/badge/iOS_version-0.9-FF8A2A?style=flat-square)
+[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/DenUP/Bebris_english/tree/android)
 ![Offline](https://img.shields.io/badge/Offline-Audio%20%26%20Video-2EA44F?style=flat-square)
 
 [![Stars](https://img.shields.io/github/stars/DenUP/Bebris_english?style=flat-square&logo=github&color=FF8A2A)](https://github.com/DenUP/Bebris_english/stargazers)
 [![Last commit](https://img.shields.io/github/last-commit/DenUP/Bebris_english?style=flat-square&color=FF8A2A)](https://github.com/DenUP/Bebris_english/commits/master/)
 [![Issues](https://img.shields.io/github/issues/DenUP/Bebris_english?style=flat-square&color=FF8A2A)](https://github.com/DenUP/Bebris_english/issues)
+
+[![Скачать APK](https://img.shields.io/badge/Скачать_APK-Android_v0.3_Beta-2EA44F?style=for-the-badge&logo=android&logoColor=white)](https://github.com/DenUP/Bebris_english/raw/refs/heads/master/releases/android-v0.3/BebrisEnglish-Android-v0.3.apk)
+
+<sub>Android 8.0+ · подписанный APK · 344 КиБ · без регистрации</sub><br>
+[Описание версии и SHA-256](releases/android-v0.3/RELEASE.md) · [Все релизы](https://github.com/DenUP/Bebris_english/releases)
 
 [Возможности](#возможности) · [Установка](#установка) · [Облачная загрузка](#облачная-загрузка) · [Планы](#планы)
 
@@ -45,7 +51,7 @@ Bebris English создан для последовательного изуче
 
 | Каталог | Облачные источники | Платформа |
 | :---: | :---: | :---: |
-| **1033 записи** | **177 сопоставлений Boosty** | **iOS 16+** |
+| **1033 записи** | **177 сопоставлений Boosty** | **iOS 16+ / Android 8.0+** |
 
 > Проект находится в активной разработке. 177 сопоставлений — это ссылки на уроки из открытой части путеводителя автора, а не 177 индивидуально проверенных загрузок. Получение аудио и видео урока 5.2 через Render на iPhone подтверждено 4 декабря 2026 года.
 
@@ -125,7 +131,16 @@ flowchart LR
 
 ## Android
 
-Отдельная версия разрабатывается в ветке [`android`](https://github.com/DenUP/Bebris_english/tree/android). Общий каталог уроков и серверный API сохраняются. APK собирается отдельно от iOS. [GitHub Actions](https://github.com/DenUP/Bebris_english/actions): вручную запусти **Android APK** (из master, исходники автоматически берутся из android) или **iOS unsigned IPA** (неподписанный пакет, не устанавливается без подписи). Готовые артефакты появятся только после успешной сборки.
+**Bebris English v0.3 Beta** — первый подписанный APK. Пользователь подтвердил работу на эмуляторе после установки release-сборки.
+
+[![Download Android APK](https://img.shields.io/badge/Скачать_APK-v0.3_Beta-2EA44F?style=for-the-badge&logo=android&logoColor=white)](https://github.com/DenUP/Bebris_english/raw/refs/heads/master/releases/android-v0.3/BebrisEnglish-Android-v0.3.apk)
+
+Для установки откройте APK на Android 8.0 или новее. При необходимости разрешите установку из выбранного источника. Регистрация, ключи и ссылки не нужны. Скачанные уроки доступны офлайн.
+
+[Описание версии и контрольная сумма](releases/android-v0.3/RELEASE.md) · [Исходники Android](https://github.com/DenUP/Bebris_english/tree/android) · [GitHub Releases](https://github.com/DenUP/Bebris_english/releases)
+
+Облачная бета ограничена 177 сопоставленными записями и общими лимитами бесплатного Render; массовая нагрузка и разные физические устройства ещё не протестированы. Скриншоты в начале README относятся к iOS.
+
 
 ## Технологии
 

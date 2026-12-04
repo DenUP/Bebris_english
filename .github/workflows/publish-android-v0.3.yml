@@ -1,0 +1,31 @@
+name: Publish Android v0.3 Beta
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'releases/android-v0.3/BebrisEnglish-Android-v0.3.apk'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the original signed APK
+        run: echo '16965e1d22b2f563485ce78ae4e2da3fe1e33ddcd53cdabdbccccc300bf3314a  releases/android-v0.3/BebrisEnglish-Android-v0.3.apk' | sha256sum -c -
+      - name: Publish prerelease without rebuilding or resigning APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view android-v0.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite it."
+            exit 0
+          fi
+          gh release create android-v0.3 'releases/android-v0.3/BebrisEnglish-Android-v0.3.apk' \
+            --repo "$GITHUB_REPOSITORY" \
+            --target 'd86cddc6585d1f70a4664ddf2ee35e10fcd99c32' \
+            --title 'Bebris English · Android v0.3 Beta' \
+            --notes-file releases/android-v0.3/RELEASE.md \
+            --prerelease
