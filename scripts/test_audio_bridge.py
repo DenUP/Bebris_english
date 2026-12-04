@@ -4,6 +4,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import subprocess
+import threading
+from urllib.request import urlopen
+from urllib.error import HTTPError
 import audio_bridge as bridge
 
 
@@ -69,7 +72,7 @@ class BridgeTests(unittest.TestCase):
                     self.assertIn("-an", args)
                     self.assertIn("libx264", args)
                     Path(args[-1]).write_bytes(b"picture")
-            with patch.object(bridge.subprocess, "run", side_effect=fake_run) as run:
+            with patch.object(bridge.subprocess, "check_output", return_value="vp9"), patch.object(bridge.subprocess, "run", side_effect=fake_run) as run:
                 self.assertEqual(bridge.get_video(video, {video}, cache, ["vk", "youtube"]).read_bytes(), b"picture")
                 self.assertEqual(run.call_count, 2)
 
@@ -82,6 +85,67 @@ class BridgeTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     bridge.get_video(video, {video}, cache, ["vk", "youtube"])
                 self.assertEqual(run.call_count, 1)
+
+    def test_video_h264_avoids_reencoding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            video = "EJEKg2lkjW4"
+            def fake_run(args, **kwargs):
+                if args[0] == "yt-dlp":
+                    Path(args[args.index("-o") + 1].replace("%(ext)s", "mp4")).write_bytes(b"source")
+                else:
+                    self.assertIn("copy", args)
+                    self.assertIn("-an", args)
+                    self.assertNotIn("libx264", args)
+                    Path(args[-1]).write_bytes(b"picture")
+            with patch.object(bridge.subprocess, "check_output", return_value="h264"), patch.object(bridge.subprocess, "run", side_effect=fake_run):
+                self.assertEqual(bridge.get_video(video, {video}, cache, ["youtube"]).read_bytes(), b"picture")
+
+    def test_health_and_audio_while_video_prepares(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            video = "EJEKg2lkjW4"
+            token = "test-token"
+            started, release = threading.Event(), threading.Event()
+            audio = cache / "audio.mp3"
+            picture = cache / "picture.mp4"
+            audio.write_bytes(b"audio")
+            picture.write_bytes(b"picture")
+            def slow_video(*args):
+                started.set()
+                if not release.wait(5):
+                    raise RuntimeError("test timed out")
+                return picture
+            handler = bridge.make_handler({video}, cache, ["youtube"], token)
+            with bridge.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                base = f"http://127.0.0.1:{server.server_port}"
+                def request_video():
+                    with urlopen(f"{base}/{token}/video/{video}.mp4", timeout=8) as response:
+                        response.read()
+                try:
+                    with patch.object(bridge, "get_video", side_effect=slow_video), patch.object(bridge, "get_audio", return_value=audio):
+                        worker = threading.Thread(target=request_video, daemon=True)
+                        worker.start()
+                        try:
+                            self.assertTrue(started.wait(3))
+                            with urlopen(f"{base}/{token}/health", timeout=3) as response:
+                                self.assertEqual(response.status, 200)
+                            with self.assertRaises(HTTPError) as error:
+                                urlopen(f"{base}/wrong/health", timeout=3)
+                            self.assertEqual(error.exception.code, 404)
+                            with urlopen(f"{base}/{token}/audio/{video}.mp3", timeout=3) as response:
+                                self.assertEqual(response.read(), b"audio")
+                            with self.assertRaises(HTTPError) as error:
+                                urlopen(f"{base}/{token}/video/{video}.mp4", timeout=3)
+                            self.assertEqual(error.exception.code, 503)
+                        finally:
+                            release.set()
+                            worker.join(8)
+                finally:
+                    server.shutdown()
+                    thread.join(3)
 
 
 if __name__ == "__main__":

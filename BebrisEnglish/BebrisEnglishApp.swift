@@ -71,13 +71,14 @@ struct LibraryState: Codable {
 }
 
 enum MediaError: LocalizedError {
-    case unsupported, invalidURL, download, empty
+    case unsupported, invalidURL, download, empty, unavailable
     var errorDescription: String? {
         switch self {
         case .unsupported: return "Не удалось открыть аудиодорожку. Попробуй MP3, M4A или MP4."
         case .invalidURL: return "Нужна разрешённая прямая HTTPS-ссылка на медиафайл, не страница YouTube."
         case .download: return "Не удалось скачать медиафайл."
         case .empty: return "Аудиофайл пуст."
+        case .unavailable: return "Сервер недоступен. Проверь адрес и подключение к сети."
         }
     }
 }
@@ -101,6 +102,114 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var videoBusy = false
     @Published private(set) var videoStatus: String?
     @Published private(set) var localVideoURL: URL?
+    @Published private(set) var transferFraction: Double?
+    @Published private(set) var transferBytes: Int64 = 0
+    @Published private(set) var transferStage = ""
+    @Published private(set) var transferStarted: Date?
+    private var mediaTask: Task<Void, Never>?
+    private var mediaToken: UUID?
+    private var activeExporter: AVAssetExportSession?
+
+    private func isCurrent(_ token: UUID, lessonID: String) -> Bool {
+        mediaToken == token && selected == lessonID && !Task.isCancelled
+    }
+
+    private func ensureCurrent(_ token: UUID, lessonID: String) throws {
+        guard isCurrent(token, lessonID: lessonID) else { throw CancellationError() }
+    }
+
+    func cancelDownload(showMessage: Bool = true) {
+        let wasVideo = videoBusy
+        let wasBusy = busy || videoBusy
+        mediaToken = nil
+        mediaTask?.cancel()
+        mediaTask = nil
+        activeExporter?.cancelExport()
+        activeExporter = nil
+        busy = false
+        videoBusy = false
+        transferStarted = nil
+        transferFraction = nil
+        transferBytes = 0
+        transferStage = ""
+        if wasBusy && showMessage {
+            if wasVideo { videoStatus = "Загрузка отменена." }
+            else { automaticStatus = "Загрузка отменена. Сохранённое аудио не изменено." }
+        }
+    }
+
+    private func startJob(_ action: @escaping @MainActor (UUID, String) async -> Void) {
+        cancelDownload(showMessage: false)
+        let token = UUID()
+        let lessonID = selected
+        mediaToken = token
+        mediaTask = Task { [weak self] in
+            guard let self = self, self.isCurrent(token, lessonID: lessonID) else { return }
+            await action(token, lessonID)
+            if self.mediaToken == token {
+                self.mediaToken = nil
+                self.mediaTask = nil
+                self.activeExporter = nil
+                self.busy = false
+                self.videoBusy = false
+                self.transferStarted = nil
+            }
+        }
+    }
+
+    private func beginTransfer(video: Bool, stage: String) {
+        busy = !video
+        videoBusy = video
+        transferFraction = nil
+        transferBytes = 0
+        transferStarted = Date()
+        transferStage = stage
+    }
+
+    private func updateProgress(_ written: Int64, _ total: Int64, token: UUID, lessonID: String) {
+        guard isCurrent(token, lessonID: lessonID) else { return }
+        transferStage = "Передача файла на iPhone"
+        transferBytes = written
+        transferFraction = total > 0 ? min(1, max(0, Double(written) / Double(total))) : nil
+    }
+
+    private func checkBridge(_ mediaURL: URL) async throws {
+        let healthURL = mediaURL.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("health")
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 12
+        config.waitsForConnectivity = false
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        var request = URLRequest(url: healthURL)
+        request.timeoutInterval = 8
+        let (_, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.url?.host?.lowercased() == healthURL.host?.lowercased(),
+              http.url?.scheme == healthURL.scheme else { throw MediaError.unavailable }
+    }
+
+    private func transfer(_ request: URLRequest, video: Bool, token: UUID, lessonID: String) async throws -> (URL, URLResponse) {
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = video ? 180 : 90
+        config.timeoutIntervalForResource = video ? 600 : 240
+        config.allowsCellularAccess = request.allowsCellularAccess
+        let delegate = LessonDownloadDelegate { [weak self] written, total in
+            Task { @MainActor in
+                self?.updateProgress(written, total, token: token, lessonID: lessonID)
+            }
+        }
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let task = session.downloadTask(with: request)
+        return try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(URL, URLResponse), Error>) in
+                delegate.start(task: task, continuation: continuation)
+            }
+        }, onCancel: { delegate.cancel(task: task) })
+    }
     private let fm = FileManager.default
     private var folder: URL {
         fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -153,17 +262,41 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             .appendingPathComponent(videoID + (video ? ".mp4" : ".mp3"))
     }
 
-    func autoDownload(address: String) async {
-        guard !busy, !ready, currentEntry != nil, !Task.isCancelled else { return }
-        guard let url = bridgeURL(address) else {
-            automaticStatus = "Настрой адрес личного сервера загрузки (один раз)."
-            return
+    func startAutomatic(address: String, audio: Bool, video: Bool) {
+        startJob { [weak self] token, lessonID in
+            guard let self = self else { return }
+            if audio, !self.ready, self.currentEntry != nil {
+                if let url = self.bridgeURL(address) {
+                    await self.download(url.absoluteString, automatic: true, token: token, lessonID: lessonID)
+                } else {
+                    self.automaticStatus = "Настрой адрес личного сервера загрузки."
+                }
+            }
+            guard self.isCurrent(token, lessonID: lessonID) else { return }
+            if video, self.ready, self.localVideoURL == nil, !address.isEmpty {
+                await self.downloadVideo(address: address, token: token, lessonID: lessonID)
+            }
         }
-        automaticStatus = "Получаем аудио урока…"
-        await download(url.absoluteString, automatic: true)
-        if Task.isCancelled { automaticStatus = nil }
-        else if ready { automaticStatus = nil }
     }
+
+    func startVideo(address: String) {
+        startJob { [weak self] token, lessonID in
+            await self?.downloadVideo(address: address, token: token, lessonID: lessonID)
+        }
+    }
+
+    func startDirectDownload(_ raw: String) {
+        startJob { [weak self] token, lessonID in
+            await self?.download(raw, token: token, lessonID: lessonID)
+        }
+    }
+
+    func startImport(_ url: URL) {
+        startJob { [weak self] token, lessonID in
+            await self?.importFile(url, token: token, lessonID: lessonID)
+        }
+    }
+
     private var videoFile: URL? {
         guard let id = currentEntry?.videoID,
               id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil else { return nil }
@@ -175,30 +308,32 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         videoStatus = nil
     }
 
-    func downloadVideo(address: String) async {
-        guard !busy, !videoBusy, ready, localVideoURL == nil, !Task.isCancelled,
+    private func downloadVideo(address: String, token: UUID, lessonID: String) async {
+        guard isCurrent(token, lessonID: lessonID), ready, localVideoURL == nil,
               let destination = videoFile else { return }
         guard let url = bridgeURL(address, video: true) else {
             videoStatus = "Укажи адрес сервера в настройках автозагрузки."
             return
         }
-        let lessonID = selected
-        videoBusy = true
-        videoStatus = "Скачиваем видео для просмотра без интернета…"
-        defer { videoBusy = false }
+        beginTransfer(video: true, stage: "Проверка соединения с сервером")
+        videoStatus = nil
         do {
+            try await checkBridge(url)
+            try ensureCurrent(token, lessonID: lessonID)
+            transferStage = "Сервер скачивает и подготавливает видео"
             var request = URLRequest(url: url)
-            request.timeoutInterval = 1200
+            request.timeoutInterval = 180
             request.allowsCellularAccess = false
-            let (temporary, response) = try await URLSession.shared.download(for: request)
+            let (temporary, response) = try await transfer(request, video: true, token: token, lessonID: lessonID)
             defer { try? fm.removeItem(at: temporary) }
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
                   http.url?.host?.lowercased() == url.host?.lowercased(),
                   http.url?.scheme == url.scheme,
                   http.mimeType == "video/mp4" else { throw MediaError.download }
-            try Task.checkCancellation()
-            guard selected == lessonID, ready else { return }
+            try ensureCurrent(token, lessonID: lessonID)
+            guard ready else { return }
+            transferStage = "Проверка видео"
             // Validate using a URL with the correct extension.
             let staged = folder.appendingPathComponent(UUID().uuidString + ".video.mp4")
             try fm.moveItem(at: temporary, to: staged)
@@ -207,8 +342,8 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             let tracks = try await asset.loadTracks(withMediaType: .video)
             let videoDuration = try await asset.load(.duration).seconds
             guard !tracks.isEmpty, videoDuration.isFinite, videoDuration > 0 else { throw MediaError.unsupported }
-            try Task.checkCancellation()
-            guard selected == lessonID, ready else { return }
+            try ensureCurrent(token, lessonID: lessonID)
+            guard ready else { return }
             guard abs(videoDuration - duration) <= 2 else {
                 videoStatus = "Видео и аудио различаются по длительности. Нельзя надёжно синхронизировать."
                 return
@@ -220,8 +355,8 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             localVideoURL = destination
             videoStatus = nil
         } catch {
-            if selected == lessonID {
-                videoStatus = Task.isCancelled ? nil : "Не удалось скачать видео. Проверь Wi-Fi и обновлённый сервер."
+            if isCurrent(token, lessonID: lessonID) {
+                videoStatus = "Не удалось скачать видео. Проверь Wi-Fi и сервер; можно повторить позже."
             }
         }
     }
@@ -254,7 +389,8 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func select(_ id: String) {
-        guard !busy, !videoBusy, id != selected, library.lessons.contains(where: { $0.id == id }) else { return }
+        guard id != selected, library.lessons.contains(where: { $0.id == id }) else { return }
+        cancelDownload(showMessage: false)
         pause()
         library.selected = id
         automaticStatus = nil
@@ -265,7 +401,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     func addLesson(_ raw: String) {
         let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, !videoBusy, !id.isEmpty, id.count <= 40 else { return }
+        guard !id.isEmpty, id.count <= 40 else { return }
         if !library.lessons.contains(where: { $0.id == id }) {
             library.lessons.append(Lesson(id: id))
         }
@@ -449,29 +585,38 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
-    func importFile(_ url: URL) async {
-        guard !busy, !videoBusy else { return }
-        busy = true
-        defer { busy = false }
+    private func importFile(_ url: URL, token: UUID, lessonID: String) async {
+        guard isCurrent(token, lessonID: lessonID) else { return }
+        beginTransfer(video: false, stage: "Подготовка локального файла")
+        automaticStatus = nil
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
-        do { try await installMedia(url) }
-        catch { self.error = error.localizedDescription }
+        do { try await installMedia(url, token: token, lessonID: lessonID) }
+        catch {
+            if isCurrent(token, lessonID: lessonID) { automaticStatus = "Не удалось импортировать аудио." }
+        }
     }
 
-    // Only direct, authorized HTTPS media URLs. No YouTube extraction or DRM bypass.
-    func download(_ raw: String, automatic: Bool = false) async {
-        guard !busy, !videoBusy else { return }
-        busy = true
-        defer { busy = false }
+    // Only direct, authorized HTTPS media URLs or the configured bridge.
+    private func download(_ raw: String, automatic: Bool = false, token: UUID, lessonID: String) async {
+        guard isCurrent(token, lessonID: lessonID) else { return }
+        beginTransfer(video: false, stage: "Проверка соединения")
+        automaticStatus = nil
+        defer {
+            if mediaToken == token { busy = false; transferStarted = nil }
+        }
         do {
             guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
                   let host = url.host?.lowercased(), !host.isEmpty, !isYouTube(host),
                   url.scheme == "https" || (automatic && url.scheme == "http" && (host.hasSuffix(".local") || host == "localhost")) else { throw MediaError.invalidURL }
+            if automatic { try await checkBridge(url) }
+            try ensureCurrent(token, lessonID: lessonID)
+            transferStage = automatic ? "Сервер подготавливает аудио" : "Ожидаем ответ источника"
             var request = URLRequest(url: url)
-            request.timeoutInterval = automatic ? 480 : 60
-            let (temporary, response) = try await URLSession.shared.download(for: request)
+            request.timeoutInterval = 90
+            let (temporary, response) = try await transfer(request, video: false, token: token, lessonID: lessonID)
             defer { try? fm.removeItem(at: temporary) }
+            try ensureCurrent(token, lessonID: lessonID)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let final = http.url, let finalHost = final.host?.lowercased(), !isYouTube(finalHost),
                   final.scheme == "https" || (automatic && final.scheme == "http" && finalHost == host),
@@ -484,13 +629,14 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             let staged = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(suffix)
             try fm.moveItem(at: temporary, to: staged)
             defer { try? fm.removeItem(at: staged) }
-            try Task.checkCancellation()
-            try await installMedia(staged)
+            transferStage = "Проверка и сохранение аудио"
+            try await installMedia(staged, token: token, lessonID: lessonID)
+            try ensureCurrent(token, lessonID: lessonID)
             automaticStatus = nil
         } catch {
-            if automatic {
-                automaticStatus = Task.isCancelled ? nil : "Не удалось получить аудио. Проверь сервер, Wi-Fi и доступность источника. " + error.localizedDescription
-            } else { self.error = error.localizedDescription }
+            if isCurrent(token, lessonID: lessonID) {
+                automaticStatus = "Не удалось получить аудио. Проверь адрес, интернет и сервер. Сохранённые уроки доступны."
+            }
         }
     }
 
@@ -500,7 +646,8 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
-    private func installMedia(_ source: URL) async throws {
+    private func installMedia(_ source: URL, token: UUID, lessonID: String) async throws {
+        try ensureCurrent(token, lessonID: lessonID)
         let ext = source.pathExtension.lowercased()
         let direct = ["mp3", "m4a", "aac", "wav", "aiff", "caf"].contains(ext)
         let filename = UUID().uuidString + "." + (direct ? ext : "m4a")
@@ -508,11 +655,14 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         var committed = false
         defer { if !committed { try? fm.removeItem(at: destination) } }
         if direct {
-            try fm.copyItem(at: source, to: destination)
+            try await Task.detached(priority: .utility) {
+                try FileManager.default.copyItem(at: source, to: destination)
+            }.value
         } else {
             let asset = AVURLAsset(url: source)
             guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A),
                   exporter.supportedFileTypes.contains(.m4a) else { throw MediaError.unsupported }
+            activeExporter = exporter
             exporter.outputURL = destination
             exporter.outputFileType = .m4a
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -522,11 +672,13 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 }
             }
         }
+        try ensureCurrent(token, lessonID: lessonID)
         let check = try AVAudioPlayer(contentsOf: destination)
         guard check.duration.isFinite, check.duration > 0 else { throw MediaError.empty }
         try fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
                              ofItemAtPath: destination.path)
-        guard let i = library.lessons.firstIndex(where: { $0.id == selected }) else { return }
+        try ensureCurrent(token, lessonID: lessonID)
+        guard let i = library.lessons.firstIndex(where: { $0.id == lessonID }) else { return }
         pause()
         let old = library.lessons[i].file
         // A replaced audio file may come from a different cut. Drop its old picture.
@@ -540,7 +692,8 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func removeCurrent() {
-        guard !busy, !videoBusy, let i = library.lessons.firstIndex(where: { $0.id == selected }) else { return }
+        guard let i = library.lessons.firstIndex(where: { $0.id == selected }) else { return }
+        cancelDownload(showMessage: false)
         pause()
         if let file = library.lessons[i].file {
             do {
@@ -582,6 +735,7 @@ struct PlayerView: View {
     @State private var retryNumber = 0
     @AppStorage("BebrisEnglish.autoVideo") private var autoVideo = false
     @State private var videoVisible = false
+    @State private var wantsVideo = false
     @State private var removeVideoConfirmation = false
 
     private var filteredLessons: [Lesson] {
@@ -620,7 +774,7 @@ struct PlayerView: View {
     private func beginMedia() {
         if pendingDownload {
             let link = sourceURL
-            Task { await model.download(link) }
+            model.startDirectDownload(link)
         } else { importing = true }
     }
 
@@ -651,14 +805,16 @@ struct PlayerView: View {
         .tint(.orange)
         .onAppear { draftAddress = bridgeAddress }
         .task(id: model.selected + "|" + bridgeAddress + "|" + String(autoDownloadEnabled) + "|" + String(autoVideo) + "|" + String(retryNumber)) {
-            if autoDownloadEnabled { await model.autoDownload(address: bridgeAddress) }
-            if autoVideo, !bridgeAddress.isEmpty, !Task.isCancelled { await model.downloadVideo(address: bridgeAddress) }
+            model.startAutomatic(address: bridgeAddress, audio: autoDownloadEnabled, video: autoVideo)
         }
-        .onChange(of: model.selected) { _ in videoVisible = false }
-        .onChange(of: model.localVideoURL) { url in if url == nil { videoVisible = false } }
+        .onChange(of: model.selected) { _ in videoVisible = false; wantsVideo = false }
+        .onChange(of: model.localVideoURL) { url in
+            if url == nil { videoVisible = false }
+            else if wantsVideo { videoVisible = true; wantsVideo = false }
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .movie]) { result in
             switch result {
-            case .success(let url): Task { await model.importFile(url) }
+            case .success(let url): model.startImport(url)
             case .failure(let error): model.error = error.localizedDescription
             }
         }
@@ -742,13 +898,13 @@ struct PlayerView: View {
                 }.buttonStyle(.bordered)
                 Text("Видео доступно без интернета").font(.caption).foregroundStyle(.secondary)
             } else if model.videoBusy {
-                ProgressView("Загрузка видео…")
+                transferPanel(title: "Загрузка видео")
+                Button(wantsVideo ? "Открыть в режиме аудио" : "Показать видео после загрузки") { wantsVideo.toggle() }
+                    .font(.caption)
             } else {
                 Button {
-                    Task {
-                        await model.downloadVideo(address: bridgeAddress)
-                        if model.localVideoURL != nil, !catalogOpen { videoVisible = true }
-                    }
+                    wantsVideo = true
+                    model.startVideo(address: bridgeAddress)
                 } label: {
                     Label("Скачать видео", systemImage: "video.badge.plus")
                         .frame(maxWidth: .infinity)
@@ -818,14 +974,48 @@ struct PlayerView: View {
 
     @ViewBuilder
     private var automaticDownloadStatus: some View {
-        if model.busy { ProgressView("Подготовка аудио…") }
-        if let status = model.automaticStatus, !model.ready {
+        if model.busy { transferPanel(title: "Загрузка аудио") }
+        if let status = model.automaticStatus, !model.busy {
             Text(status).font(.caption).foregroundStyle(.secondary)
         }
         if !model.ready, !bridgeAddress.isEmpty, model.currentEntry != nil {
             Button("Скачать урок автоматически") { retryNumber += 1 }
-                .buttonStyle(.borderedProminent).disabled(model.busy || model.videoBusy || !autoDownloadEnabled)
+                .buttonStyle(.borderedProminent).disabled(model.busy || !autoDownloadEnabled)
         }
+    }
+
+    private func transferPanel(title: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title).font(.subheadline.bold())
+                Spacer()
+                Button("Отменить", role: .cancel) {
+                    wantsVideo = false
+                    model.cancelDownload()
+                }
+                .font(.subheadline)
+            }
+            Text(model.transferStage).font(.caption).foregroundStyle(.secondary)
+            if let fraction = model.transferFraction {
+                ProgressView(value: fraction)
+                Text("\(Int(fraction * 100))% · " + ByteCountFormatter.string(fromByteCount: model.transferBytes, countStyle: .file))
+                    .font(.caption.monospacedDigit())
+            } else {
+                ProgressView()
+                Text(model.transferBytes > 0
+                    ? ByteCountFormatter.string(fromByteCount: model.transferBytes, countStyle: .file)
+                    : "Процент появится после начала передачи файла.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let started = model.transferStarted {
+                TimelineView(.periodic(from: started, by: 1)) { context in
+                    Text("Прошло " + clock(max(0, context.date.timeIntervalSince(started))))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(10)
+        .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
     }
 
     @ViewBuilder
@@ -843,7 +1033,7 @@ struct PlayerView: View {
             }
             Text(bridgeAddress.isEmpty ? "Скопируй адрес из терминала MacBook." : "Адрес сохранён. Локальная сеть или HTTPS.")
                 .font(.caption).foregroundStyle(.secondary)
-        }.disabled(model.busy || model.videoBusy)
+        }
     }
 
     @ViewBuilder
@@ -888,7 +1078,7 @@ struct PlayerView: View {
             List {
                 Toggle("Только скачанные", isOn: $offlineOnly)
                 if model.busy || model.videoBusy {
-                    Text("Идёт подготовка медиа. Выбор другого урока будет доступен после завершения.")
+                    Text("Идёт загрузка. Можно выбрать другой урок — текущая загрузка отменится.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Оранжевый плейлист · \(CourseCatalog.count)") {
@@ -907,7 +1097,7 @@ struct PlayerView: View {
                             newLesson = ""
                             catalogOpen = false
                         }
-                        .disabled(model.busy || model.videoBusy || newLesson.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .disabled(newLesson.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
             }
@@ -977,7 +1167,6 @@ struct PlayerView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(model.busy || model.videoBusy)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 
@@ -1057,5 +1246,75 @@ private struct SilentVideoSurface: UIViewRepresentable {
     }
     func updateUIView(_ uiView: Surface, context: Context) {
         (uiView.layer as? AVPlayerLayer)?.player = player
+    }
+}
+
+
+// A per-transfer session reports real received bytes. Its delegate owns the
+// temporary file before URLSession removes it. Callbacks arrive serially.
+private final class LessonDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
+    private var result: Result<(URL, URLResponse), Error>?
+    private var cancelled = false
+    private let progress: @Sendable (Int64, Int64) -> Void
+
+    init(progress: @escaping @Sendable (Int64, Int64) -> Void) {
+        self.progress = progress
+    }
+
+    func start(task: URLSessionDownloadTask,
+               continuation: CheckedContinuation<(URL, URLResponse), Error>) {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            task.cancel()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        self.continuation = continuation
+        task.resume()
+        lock.unlock()
+    }
+
+    func cancel(task: URLSessionDownloadTask) {
+        lock.lock()
+        cancelled = true
+        let started = continuation != nil
+        lock.unlock()
+        if started { task.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        progress(totalBytesWritten, totalBytesExpectedToWrite)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        do {
+            guard let response = downloadTask.response else { throw URLError(.badServerResponse) }
+            let target = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.moveItem(at: location, to: target)
+            result = .success((target, response))
+        } catch { result = .failure(error) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        guard let pending = pending else { return }
+        if let error = error {
+            if case .success(let value)? = result { try? FileManager.default.removeItem(at: value.0) }
+            pending.resume(throwing: error)
+        } else if let result = result {
+            pending.resume(with: result)
+        } else {
+            pending.resume(throwing: URLError(.badServerResponse))
+        }
+        result = nil
     }
 }

@@ -12,7 +12,7 @@ import socket
 import subprocess
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock
+from threading import Lock, BoundedSemaphore
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,17 +84,23 @@ def get_video(video_id, ids, cache, sources):
                 subprocess.run([
                     "yt-dlp", "--ignore-config", "--no-playlist", "--no-progress",
                     "--socket-timeout", "15", "--retries", "1", "--fragment-retries", "1",
-                    "-f", "bv*[height<=720]/b[height<=720]",
+                    "-f", "bv*[height<=720][vcodec^=avc1]/bv*[height<=720]/b[height<=720]",
                     "-o", str(directory / "source.%(ext)s"), "--", url
                 ], check=True, timeout=300, stdout=subprocess.DEVNULL)
                 inputs = [p for p in directory.glob("source.*") if p.is_file()]
                 if len(inputs) != 1:
                     continue
                 output = directory / "picture.mp4"
+                codec = subprocess.check_output([
+                    "ffprobe", "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", str(inputs[0])
+                ], text=True, timeout=15).strip()
+                encoding = ["-c:v", "copy"] if codec == "h264" else [
+                    "-c:v", "libx264", "-preset", "fast", "-crf", "24", "-pix_fmt", "yuv420p"
+                ]
                 subprocess.run([
                     "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(inputs[0]),
-                    "-map", "0:v:0", "-an", "-sn", "-dn", "-c:v", "libx264",
-                    "-preset", "fast", "-crf", "24", "-pix_fmt", "yuv420p",
+                    "-map", "0:v:0", "-an", "-sn", "-dn", *encoding,
                     "-movflags", "+faststart", str(output)
                 ], check=True, timeout=420, stdout=subprocess.DEVNULL)
                 if output.is_file() and output.stat().st_size > 0:
@@ -107,6 +113,9 @@ def get_video(video_id, ids, cache, sources):
 
 def make_handler(ids, cache, sources, token):
     lock = Lock()
+    active = set()
+    audio_slots = BoundedSemaphore(2)
+    video_slots = BoundedSemaphore(1)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -115,6 +124,11 @@ def make_handler(ids, cache, sources, token):
 
         def do_GET(self):
             path = urlsplit(self.path).path.split("/")
+            if len(path) == 3 and hmac.compare_digest(path[1], token) and path[2] == "health":
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if len(path) != 4 or not hmac.compare_digest(path[1], token) or path[2] not in ("audio", "video"):
                 self.send_error(404)
                 return
@@ -125,9 +139,13 @@ def make_handler(ids, cache, sources, token):
             if not name.endswith(suffix) or video_id not in ids:
                 self.send_error(404)
                 return
-            if not lock.acquire(blocking=False):
-                self.send_error(503, "Another lesson is downloading")
-                return
+            job = (path[2], video_id)
+            slots = video_slots if is_video else audio_slots
+            with lock:
+                if job in active or not slots.acquire(blocking=False):
+                    self.send_error(503, "Source busy; retry later")
+                    return
+                active.add(job)
             try:
                 try:
                     media = get_video(video_id, ids, cache, sources) if is_video else get_audio(video_id, ids, cache, sources)
@@ -145,7 +163,9 @@ def make_handler(ids, cache, sources, token):
             except (BrokenPipeError, ConnectionResetError):
                 pass
             finally:
-                lock.release()
+                with lock:
+                    active.discard(job)
+                    slots.release()
 
     return Handler
 
