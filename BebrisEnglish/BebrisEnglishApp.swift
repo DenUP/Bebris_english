@@ -9,10 +9,64 @@ struct Lesson: Codable, Identifiable {
     var position: Double = 0
 }
 
+struct CatalogEntry: Codable, Identifiable {
+    let index: Int
+    let title: String?
+    let videoID: String?
+    let seconds: Int?
+    var id: String { "p:" + String(index) }
+    var displayTitle: String { title ?? "Видео №" + String(index) }
+    var youtubeURL: URL? {
+        guard let videoID = videoID else { return nil }
+        return URL(string: "https://www.youtube.com/watch?v=" + videoID +
+                   "&list=PLD6SPjEPomaustGSgYNsn3V62BTQeH85X&index=" + String(index))
+    }
+}
+
+enum CourseCatalog {
+    static let count = 1033
+    static let entries: [CatalogEntry] = {
+        guard let url = Bundle.main.url(forResource: "catalog", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let entries = try? JSONDecoder().decode([CatalogEntry].self, from: data),
+              entries.count == count,
+              entries.map({ $0.index }) == Array(1...count) else {
+            return (1...count).map { CatalogEntry(index: $0, title: nil, videoID: nil, seconds: nil) }
+        }
+        return entries
+    }()
+    static let byID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+    static let complete = entries.allSatisfy { $0.videoID != nil && $0.title != nil }
+    static let defaultID = "p:10"
+}
+
 struct LibraryState: Codable {
-    var lessons = [Lesson(id: "5.1"), Lesson(id: "5.2"), Lesson(id: "6")]
-    var selected = "5.1"
+    var lessons = [Lesson]()
+    var selected = CourseCatalog.defaultID
     var rate: Float = 1
+
+    mutating func mergeCatalog() {
+        let legacy = ["5.1": "p:10", "5.2": "p:11", "6": "p:13"]
+        var saved: [String: Lesson] = [:]
+        for lesson in lessons {
+            if saved[lesson.id] == nil { saved[lesson.id] = lesson }
+        }
+        for (old, new) in legacy {
+            if var lesson = saved[old] {
+                if saved[new] == nil || (saved[new]?.file == nil && saved[new]?.position == 0) {
+                    lesson.id = new
+                    saved[new] = lesson
+                    saved.removeValue(forKey: old)
+                } else if lesson.file == nil && lesson.position == 0 {
+                    saved.removeValue(forKey: old)
+                }
+                if selected == old && saved[old] == nil { selected = new }
+            }
+        }
+        lessons = CourseCatalog.entries.map { saved.removeValue(forKey: $0.id) ?? Lesson(id: $0.id) }
+        lessons.append(contentsOf: saved.values.sorted { $0.id < $1.id })
+        if !lessons.contains(where: { $0.id == selected }) { selected = CourseCatalog.defaultID }
+    }
 }
 
 enum MediaError: LocalizedError {
@@ -50,12 +104,12 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     override init() {
         if let data = UserDefaults.standard.data(forKey: "BebrisEnglish.library.v1"),
-           let value = try? JSONDecoder().decode(LibraryState.self, from: data),
-           value.lessons.contains(where: { $0.id == value.selected }) {
+           let value = try? JSONDecoder().decode(LibraryState.self, from: data) {
             library = value
         } else {
             library = LibraryState()
         }
+        library.mergeCatalog()
         super.init()
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -78,6 +132,9 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     var selected: String { library.selected }
+    var currentEntry: CatalogEntry? { CourseCatalog.byID[selected] }
+    var currentTitle: String { title(for: selected) }
+    func title(for id: String) -> String { CourseCatalog.byID[id]?.displayTitle ?? "Урок " + id }
     var rate: Float { library.rate }
     var ready: Bool { player != nil }
     func available(_ lesson: Lesson) -> Bool {
@@ -89,7 +146,11 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if let i = library.lessons.firstIndex(where: { $0.id == selected }) {
             library.lessons[i].position = position
         }
-        if let data = try? JSONEncoder().encode(library) {
+        var persisted = library
+        persisted.lessons = library.lessons.filter {
+            CourseCatalog.byID[$0.id] == nil || $0.file != nil || $0.position != 0
+        }
+        if let data = try? JSONEncoder().encode(persisted) {
             UserDefaults.standard.set(data, forKey: key)
         }
     }
@@ -252,7 +313,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         c.changePlaybackPositionCommand.isEnabled = ready
         guard ready else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
-            MPMediaItemPropertyTitle: "Урок " + selected,
+            MPMediaItemPropertyTitle: currentTitle,
             MPMediaItemPropertyArtist: "Bebris English",
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
@@ -400,6 +461,19 @@ struct PlayerView: View {
     @ObservedObject var model: LessonPlayer
     @State private var importing = false
     @State private var newLesson = ""
+    @State private var search = ""
+    @State private var catalogOpen = false
+    @State private var offlineOnly = false
+
+    private var filteredLessons: [Lesson] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.library.lessons.filter { lesson in
+            if offlineOnly && !model.available(lesson) { return false }
+            guard !query.isEmpty else { return true }
+            let index = CourseCatalog.byID[lesson.id].map { String($0.index) } ?? lesson.id
+            return index == query || model.title(for: lesson.id).localizedCaseInsensitiveContains(query)
+        }
+    }
     @State private var sourceURL = ""
     @State private var removeConfirmation = false
     @State private var replaceConfirmation = false
@@ -430,7 +504,14 @@ struct PlayerView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     VStack(alignment: .leading, spacing: 15) {
                         Text("Текущий урок").font(.subheadline).foregroundStyle(.secondary)
-                        Text("Урок " + model.selected).font(.largeTitle.bold())
+                        Text(model.currentTitle).font(.title2.bold())
+                        if let entry = model.currentEntry {
+                            Text("Видео \(entry.index) из \(CourseCatalog.count)" + (entry.seconds.map { " · " + clock(Double($0)) } ?? ""))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                            if let url = entry.youtubeURL {
+                                Link("Открыть оригинал на YouTube", destination: url).font(.caption)
+                            }
+                        }
                         Text("Оранжевый плейлист").foregroundStyle(.secondary)
                         Label(model.ready ? "Доступен без интернета" : "Файл ещё не добавлен",
                               systemImage: model.ready ? "checkmark.circle.fill" : "arrow.down.circle")
@@ -489,13 +570,36 @@ struct PlayerView: View {
                         Button("Скачать аудио") { requestMedia(download: true) }
                             .disabled(model.busy || sourceURL.isEmpty)
                     }
-                    Text("Мои уроки").font(.title2.bold())
-                    ForEach(model.library.lessons) { lesson in
-                        Button { model.select(lesson.id) } label: {
+                    Button { catalogOpen = true } label: {
+                        Label("Все видео · \(CourseCatalog.count)", systemImage: "list.bullet")
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                    }.buttonStyle(.bordered).disabled(model.busy)
+                    if !CourseCatalog.complete {
+                        Text("Каталог пока неполный: неподтверждённые названия обозначены номерами позиций.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if model.ready {
+                        Button("Удалить аудио текущего урока", role: .destructive) { removeConfirmation = true }
+                            .disabled(model.busy)
+                    }
+                }.padding(16)
+            }.navigationTitle("Bebris English").tint(.orange)
+        }
+        .sheet(isPresented: $catalogOpen) {
+            NavigationStack {
+                List {
+                    Toggle("Только скачанные", isOn: $offlineOnly)
+                    Section("Оранжевый плейлист") {
+                    ForEach(filteredLessons) { lesson in
+                        Button { model.select(lesson.id); catalogOpen = false } label: {
                             HStack {
                                 Image(systemName: "headphones").font(.title2).frame(width: 40)
                                 VStack(alignment: .leading) {
-                                    Text("Урок " + lesson.id).foregroundStyle(.primary)
+                                    Text(model.title(for: lesson.id)).foregroundStyle(.primary)
+                                    if let entry = CourseCatalog.byID[lesson.id] {
+                                        Text("№\(entry.index)" + (entry.seconds.map { " · " + clock(Double($0)) } ?? ""))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
                                     Text(model.available(lesson) ? "Офлайн · " + clock(lesson.position) : "Не загружен")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
@@ -504,17 +608,19 @@ struct PlayerView: View {
                             }.padding(.vertical, 7)
                         }.disabled(model.busy)
                     }
-                    HStack {
-                        TextField("Номер нового урока", text: $newLesson).textFieldStyle(.roundedBorder)
-                        Button("Добавить") { model.addLesson(newLesson); newLesson = "" }
-                            .disabled(model.busy || newLesson.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-                    if model.ready {
-                        Button("Удалить аудио текущего урока", role: .destructive) { removeConfirmation = true }
-                            .disabled(model.busy)
+                    Section("Свой урок") {
+                        HStack {
+                            TextField("Номер нового урока", text: $newLesson)
+                            Button("Добавить") { model.addLesson(newLesson); newLesson = ""; catalogOpen = false }
+                                .disabled(model.busy || newLesson.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
                     }
-                }.padding(16)
-            }.navigationTitle("Bebris English").tint(.orange)
+                }
+                .searchable(text: $search, prompt: "Название или позиция видео")
+                .navigationTitle("Все видео")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { catalogOpen = false } } }
+            }.tint(.orange)
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .movie]) { result in
             switch result {
