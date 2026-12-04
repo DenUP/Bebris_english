@@ -14,3 +14,7 @@ __pycache__/
 
 # Personal cloud credentials
 /Config/Private.xcconfig
+
+# Local build packages
+/build/
+*.ipa

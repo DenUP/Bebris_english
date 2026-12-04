@@ -10,6 +10,7 @@
 
 [![iOS](https://img.shields.io/badge/iOS-16%2B-FF8A2A?style=flat-square&logo=apple&logoColor=white)](https://developer.apple.com/ios/)
 [![SwiftUI](https://img.shields.io/badge/SwiftUI-Native-FF8A2A?style=flat-square&logo=swift&logoColor=white)](https://developer.apple.com/xcode/swiftui/)
+[![License](https://img.shields.io/badge/License-MIT-FF8A2A?style=flat-square)](LICENSE)
 ![Version](https://img.shields.io/badge/Version-0.9-FF8A2A?style=flat-square)
 ![Offline](https://img.shields.io/badge/Offline-Audio%20%26%20Video-2EA44F?style=flat-square)
 
@@ -87,7 +88,7 @@ SwiftUI, русский язык, системная светлая и тёмн�
 
 ## Установка
 
-Приложение пока устанавливается из исходного кода через Xcode; публикации в App Store и готового IPA нет.
+Приложение устанавливается из исходного кода через Xcode. [Инструкция по сборке IPA](docs/ios-ipa.md): неподписанный пакет для разработки или официальный подписанный экспорт через Xcode. Публичный установочный IPA пока не опубликован.
 
 **Необходимо:** Mac с совместимой версией Xcode, Apple Account и iPhone с iOS 16 или новее.
 
@@ -122,6 +123,10 @@ flowchart LR
 
 [Подробная настройка сервера, локального режима и проверка загрузки →](docs/development-history.md)
 
+## Android
+
+Отдельная версия разрабатывается в ветке [`android`](https://github.com/DenUP/Bebris_english/tree/android). Общий каталог уроков и серверный API сохраняются. APK собирается отдельно от iOS.
+
 ## Технологии
 
 | iOS | Сервер |
@@ -142,6 +147,10 @@ flowchart LR
 - [ ] Пакетная загрузка следующих уроков.
 - [ ] Синхронизированные субтитры или текст урока.
 - [ ] Дополнительные проверки фонового воспроизведения и автономной работы.
+
+## Лицензия
+
+Собственный исходный код проекта распространяется по [MIT License](LICENSE). Лицензия не предоставляет прав на сторонние учебные материалы, названия, изображения и другие объекты третьих лиц. Учебные аудио и видео не входят в репозиторий. Используй их только при наличии необходимых разрешений.
 
 ## Источники и документация
 
