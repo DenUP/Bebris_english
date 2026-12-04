@@ -6,7 +6,7 @@ import java.net.*;
 import java.io.*;
 
 final class Cloud {
-    static final String BASE="https://bebris-english-bridge.onrender.com";
+    static final String BASE="https://bebris-english-bridge.onrender.com/public";
     static final long LIMIT=128L*1024*1024;
     interface Progress { void report(String message); }
     private final android.net.Network network;
@@ -17,27 +17,30 @@ final class Cloud {
     void check() throws InterruptedIOException {
         if(cancelled||Thread.currentThread().isInterrupted())throw new InterruptedIOException("Отменено");
     }
-    private HttpURLConnection open(String path,String token,int timeout) throws IOException {
+    private HttpURLConnection open(String path,int timeout) throws IOException {
         check();
-        if(!token.matches("[A-Za-z0-9_-]{32,}"))throw new IOException("Настройте личный ключ облака");
         URL url=new URL(BASE+path);
         HttpURLConnection c=(HttpURLConnection)(network==null?url.openConnection():network.openConnection(url));
         c.setInstanceFollowRedirects(false);c.setConnectTimeout(timeout);c.setReadTimeout(timeout);
-        c.setRequestProperty("Authorization","Bearer "+token);connection=c;check();return c;
+        connection=c;check();return c;
     }
-    private int status(String path,String token,int timeout) throws IOException {
-        HttpURLConnection c=open(path,token,timeout);
+    private int status(String path,int timeout) throws IOException {
+        HttpURLConnection c=open(path,timeout);
         try{return c.getResponseCode();}finally{c.disconnect();connection=null;}
     }
-    File fetch(Lesson l,boolean video,String token,File directory,Progress progress) throws Exception {
+    File fetch(Lesson l,boolean video,File directory,Progress progress) throws Exception {
         String path=(video?"/video/":"/audio/")+l.id+(video?".mp4":".mp3");
         progress.report("Проверка соединения");
-        if(status("/health",token,110000)!=200)throw new IOException("Нет доступа к облаку");
+        int health=status("/health",110000);
+        if(health==429)throw new IOException("Дневной лимит облака исчерпан");
+        if(health!=200)throw new IOException("Облако временно недоступно (HTTP "+health+")");
         long deadline=SystemClock.elapsedRealtime()+(video?1500000:420000);
         while(true){
             check();if(SystemClock.elapsedRealtime()>deadline)throw new IOException("Тайм-аут подготовки");
-            int code=status("/prepare"+path,token,25000);
+            int code=status("/prepare"+path,25000);
             if(code==200)break;
+            if(code==404)throw new IOException("Для этого урока пока нет облачного источника");
+            if(code==429)throw new IOException("Дневной лимит облака исчерпан. Скачанные уроки доступны.");
             if(code==502)throw new IOException("Источник урока недоступен");
             if(code!=202&&code!=503)throw new IOException("HTTP "+code);
             progress.report(code==503?"Сервер занят":"Сервер подготавливает "+(video?"видео":"аудио"));
@@ -46,9 +49,11 @@ final class Cloud {
         File tmp=File.createTempFile("lesson-",video?".mp4":".audio",directory);
         boolean success=false;
         try{
-            HttpURLConnection c=open(path,token,90000);
+            HttpURLConnection c=open(path,90000);
             try {
                 int code=c.getResponseCode();
+                if(code==429)throw new IOException("Дневной лимит передачи исчерпан");
+                if(code==409||code==503)throw new IOException("Файл ещё не готов или сервер занят. Повторите загрузку.");
                 if(code!=200)throw new IOException("HTTP "+code);
                 String mime=c.getContentType();
                 if(mime==null||!(video?mime.startsWith("video/mp4"):(mime.startsWith("audio/mp4")||mime.startsWith("audio/mpeg"))))throw new IOException("Неподдерживаемый тип файла");

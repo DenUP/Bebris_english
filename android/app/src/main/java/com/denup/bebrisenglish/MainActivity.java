@@ -54,9 +54,10 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state){
         super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         settings=getSharedPreferences("settings",MODE_PRIVATE);
+        settings.edit().remove("token").apply();
         try{lessons=Lesson.load(this);}catch(Exception e){new AlertDialog.Builder(this).setMessage("Каталог не читается").setPositiveButton("Закрыть",(d,w)->finish()).show();return;}
-        String id=getSharedPreferences("progress",MODE_PRIVATE).getString("selected","EJEKg2lkjW4");
-        selected=lessons.get(9);for(Lesson l:lessons)if(l.id.equals(id)){selected=l;break;}
+        String id=getSharedPreferences("progress",MODE_PRIVATE).getString("selected","Hp9wUEDasY4");
+        selected=lessons.get(0);for(Lesson l:lessons)if(l.id.equals(id)){selected=l;break;}
         createUI();render();
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},41);
@@ -109,7 +110,7 @@ public class MainActivity extends Activity {
         status=label("",14,MUTED);content.addView(status);
         cancel=button("Отменить загрузку",()->{cancelJob();progress="Загрузка отменена";render();});content.addView(cancel);
         content.addView(button("Настройки автозагрузки",this::settingsDialog));
-        content.addView(button("Повторить загрузку аудио",()->{if(!Lesson.audio(this,selected.id).isFile())download(false);}));
+        content.addView(button("Скачать / повторить аудио",()->{if(!Lesson.audio(this,selected.id).isFile())download(false);}));
         importButton=button("Импорт аудио из файлов",()->{
             Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("audio/*").addCategory(Intent.CATEGORY_OPENABLE);
             startActivityForResult(i,IMPORT);
@@ -132,7 +133,7 @@ public class MainActivity extends Activity {
         if(title==null||selected==null)return;
         title.setText(selected.title);details.setText("Видео "+selected.index+" из "+lessons.size()+" · "+Lesson.time(selected.seconds*1000)+"\nОранжевый плейлист");
         boolean audio=Lesson.audio(this,selected.id).isFile(),clip=Lesson.video(this,selected.id).isFile();
-        offline.setText(audio?"✓ Доступен без интернета":"Аудио не загружено");offline.setTextColor(audio?0xff55cf77:MUTED);
+        offline.setText(audio?"✓ Доступен без интернета":job!=null?"Подготовка аудио…":"Аудио не загружено");offline.setTextColor(audio?0xff55cf77:MUTED);
         videoButton.setText(pictureId.isEmpty()?(clip?"Видео":"Скачать видео"):"Аудио");
         videoButton.setEnabled(audio&&(job==null||clip));
         status.setText(progress);cancel.setVisibility(job==null?View.GONE:View.VISIBLE);importButton.setEnabled(job==null);
@@ -183,15 +184,13 @@ public class MainActivity extends Activity {
     }
     private void settingsDialog(){
         LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);layout.setPadding(dp(20),0,dp(20),0);
-        EditText token=new EditText(this);token.setHint(settings.getString("token","").isEmpty()?"Личный ключ облака":"Ключ сохранён (пусто — без изменений)");token.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);layout.addView(token);
+        layout.addView(label("Облако подключается автоматически. Регистрация не требуется.",15,Color.WHITE));
         CheckBox audio=new CheckBox(this);audio.setText("Автозагрузка аудио");audio.setChecked(settings.getBoolean("autoAudio",true));layout.addView(audio);
         CheckBox clip=new CheckBox(this);clip.setText("Автозагрузка видео по Wi-Fi");clip.setChecked(settings.getBoolean("autoVideo",false));layout.addView(clip);
-        new AlertDialog.Builder(this).setTitle("Настройки облака").setView(layout).setNegativeButton("Отмена",null).setNeutralButton("Удалить ключ",(d,w)->{cancelJob();settings.edit().remove("token").apply();progress="Ключ удалён";render();})
+        new AlertDialog.Builder(this).setTitle("Настройки автозагрузки").setView(layout).setNegativeButton("Отмена",null)
             .setPositiveButton("Сохранить",(d,w)->{
-                String value=token.getText().toString().trim();
-                if(!value.isEmpty()&&!value.matches("[A-Za-z0-9_-]{32,}")){progress="Неверный формат ключа";render();return;}
-                cancelJob();SharedPreferences.Editor editor=settings.edit().putBoolean("autoAudio",audio.isChecked()).putBoolean("autoVideo",clip.isChecked());
-                if(!value.isEmpty())editor.putString("token",value);editor.apply();progress="Настройки сохранены";render();maybeDownload();
+                cancelJob();settings.edit().putBoolean("autoAudio",audio.isChecked()).putBoolean("autoVideo",clip.isChecked()).apply();
+                progress="Настройки сохранены";render();maybeDownload();
             }).show();
     }
     private void speedDialog(){
@@ -207,7 +206,7 @@ public class MainActivity extends Activity {
     }
     private boolean wifi(){return wifiNetwork()!=null;}
     private void maybeDownload(){
-        if(!visible||job!=null||settings.getString("token","").isEmpty())return;
+        if(!visible||job!=null)return;
         if(!Lesson.audio(this,selected.id).isFile()&&settings.getBoolean("autoAudio",true))download(false);
         else if(Lesson.audio(this,selected.id).isFile()&&!Lesson.video(this,selected.id).isFile()&&settings.getBoolean("autoVideo",false)&&wifi())download(true);
     }
@@ -215,14 +214,13 @@ public class MainActivity extends Activity {
         generation++;if(cloud!=null){cloud.cancel();cloud=null;}if(job!=null){job.cancel(true);job=null;}wantsVideo=false;
     }
     private void download(boolean clip){
-        if(job!=null)return;String token=settings.getString("token","");
-        if(token.isEmpty()){progress="Сначала настройте личный ключ облака";render();return;}
+        if(job!=null)return;
         Network network=clip?wifiNetwork():null;
         if(clip&&network==null){progress="Видео скачивается по Wi-Fi";render();return;}
         final Lesson lesson=selected;final int gen=++generation;final Cloud task=new Cloud(network);cloud=task;
         progress="Начало загрузки";job=worker.submit(()->{
             try{
-                File tmp=task.fetch(lesson,clip,token,getFilesDir(),message->ui.post(()->{if(gen==generation){progress=message;render();}}));
+                File tmp=task.fetch(lesson,clip,getFilesDir(),message->ui.post(()->{if(gen==generation){progress=message;render();}}));
                 ui.post(()->finishFile(gen,lesson,tmp,clip,false));
             }catch(Exception e){ui.post(()->failure(gen,e));}
         });render();
