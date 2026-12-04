@@ -47,11 +47,11 @@ Android-версия неофициального приложения по ур
 
 Открой [GitHub Actions](https://github.com/DenUP/Bebris_english/actions), workflow **Android APK**, успешный запуск ветки android. В Artifacts скачай BebrisEnglish-Android-debug, распакуй ZIP, установи app-debug.apk. Это debug-сборка, не Google Play релиз. Повторные сборки с разными debug-подписями могут потребовать удаления предыдущей установки; для постоянного использования нужна собственная стабильная release-подпись.
 
-Локальная сборка (JDK 17, Android SDK 35, Gradle 8.9):
+Локальная сборка (JDK 17, Android SDK 35; Gradle 8.9 автоматически скачивается через Wrapper):
 ```bash
 git clone -b android https://github.com/DenUP/Bebris_english.git
 cd Bebris_english/android
-gradle assembleDebug
+./gradlew assembleDebug
 ```
 APK: app/build/outputs/apk/debug/app-debug.apk. Можно также открыть папку android в Android Studio.
 
@@ -74,3 +74,7 @@ APK: app/build/outputs/apk/debug/app-debug.apk. Можно также откры
 [MIT](LICENSE) для собственного кода проекта. Учебные материалы и сторонние объекты не лицензируются этим файлом. Используй только разрешённые записи.
 
 [Документация iOS и сервера](docs/development-history.md) · [Основная ветка](https://github.com/DenUP/Bebris_english/tree/master)
+
+### Windows / Android Studio
+
+Открыть именно папку `android` как отдельный Gradle-проект (не корень репозитория). Для Windows: `gradlew.bat assembleDebug` из папки `android`. Выбрать Gradle JDK 17 (совместимый JDK, не ниже 17; для предсказуемости рекомендуем 17), установить SDK Platform 35. Gradle Wrapper взят из официального тега Gradle v8.9.0, дистрибутив проверяется по SHA-256. Файлы Wrapper лицензированы Apache-2.0, см. `android/gradle/LICENSE`.
