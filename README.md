@@ -125,7 +125,7 @@ flowchart LR
 
 ## Android
 
-Отдельная версия разрабатывается в ветке [`android`](https://github.com/DenUP/Bebris_english/tree/android). Общий каталог уроков и серверный API сохраняются. APK собирается отдельно от iOS.
+Отдельная версия разрабатывается в ветке [`android`](https://github.com/DenUP/Bebris_english/tree/android). Общий каталог уроков и серверный API сохраняются. APK собирается отдельно от iOS. [GitHub Actions](https://github.com/DenUP/Bebris_english/actions): вручную запусти **Android APK** (из master, исходники автоматически берутся из android) или **iOS unsigned IPA** (неподписанный пакет, не устанавливается без подписи). Готовые артефакты появятся только после успешной сборки.
 
 ## Технологии
 
