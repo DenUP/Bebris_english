@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import urllib.error
 import json
@@ -61,6 +62,24 @@ def verify(token, position, health_only):
     if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         raise ValueError("Invalid catalog video ID.")
     print("Requesting audio for video", position, "(may take a few minutes)...", flush=True)
+    deadline = time.monotonic() + 420
+    while time.monotonic() < deadline:
+        try:
+            with request("/prepare/audio/" + video_id + ".mp3", token, 25) as response:
+                status = response.status
+        except urllib.error.HTTPError as error:
+            if error.code != 503:
+                raise
+            status = 503
+        if status == 200:
+            print("Server preparation complete.", flush=True)
+            break
+        if status not in (202, 503):
+            raise ValueError(f"Unexpected preparation status {status}")
+        print(f"Preparation status: {status}", flush=True)
+        time.sleep(4)
+    else:
+        raise TimeoutError("Server preparation deadline exceeded")
     with tempfile.TemporaryDirectory() as directory:
         target = Path(directory) / "lesson.mp3"
         total = 0

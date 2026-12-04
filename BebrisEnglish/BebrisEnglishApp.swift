@@ -210,6 +210,43 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
               http.url?.scheme == healthURL.scheme else { throw MediaError.unavailable }
     }
 
+    private func prepareCloud(_ request: URLRequest, video: Bool, token: UUID, lessonID: String) async throws {
+        guard let url = request.url, url.scheme == "https",
+              request.value(forHTTPHeaderField: "Authorization") != nil,
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+        components.path = "/prepare" + components.path
+        guard let endpoint = components.url else { throw MediaError.download }
+        var poll = request
+        poll.url = endpoint
+        poll.timeoutInterval = 20
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 25
+        config.waitsForConnectivity = false
+        config.allowsCellularAccess = request.allowsCellularAccess
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        let deadline = Date().addingTimeInterval(video ? 1500 : 420)
+        while Date() < deadline {
+            try ensureCurrent(token, lessonID: lessonID)
+            let (_, response) = try await session.data(for: poll)
+            guard let http = response as? HTTPURLResponse,
+                  http.url?.host == endpoint.host, http.url?.scheme == endpoint.scheme else { throw MediaError.download }
+            try ensureCurrent(token, lessonID: lessonID)
+            switch http.statusCode {
+            case 200: return
+            case 202:
+                transferStage = video ? "Сервер подготавливает видео" : "Сервер подготавливает аудио"
+            case 503:
+                transferStage = "Сервер занят, ожидаем свободный слот"
+            case 502:
+                throw NSError(domain: "BebrisCloud", code: 502, userInfo: [NSLocalizedDescriptionKey: "Источник урока недоступен на облачном сервере (502)."])
+            default: throw MediaError.download
+            }
+            try await Task.sleep(nanoseconds: 4_000_000_000)
+        }
+        throw NSError(domain: "BebrisCloud", code: 408, userInfo: [NSLocalizedDescriptionKey: "Превышено время подготовки урока."])
+    }
+
     private func transfer(_ request: URLRequest, video: Bool, token: UUID, lessonID: String) async throws -> (URL, URLResponse) {
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false
@@ -344,6 +381,8 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             var request = bridgeRequest(url)
             request.timeoutInterval = 180
             request.allowsCellularAccess = false
+            try await prepareCloud(request, video: true, token: token, lessonID: lessonID)
+            transferStage = "Передача видео на iPhone"
             let (temporary, response) = try await transfer(request, video: true, token: token, lessonID: lessonID)
             defer { try? fm.removeItem(at: temporary) }
             guard let http = response as? HTTPURLResponse,
@@ -376,7 +415,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             videoStatus = nil
         } catch {
             if isCurrent(token, lessonID: lessonID) {
-                videoStatus = "Не удалось скачать видео. Проверь Wi-Fi и сервер; можно повторить позже."
+                videoStatus = "Не удалось скачать видео. " + (error as NSError).localizedDescription
             }
         }
     }
@@ -634,6 +673,8 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             transferStage = automatic ? "Сервер подготавливает аудио" : "Ожидаем ответ источника"
             var request = automatic ? bridgeRequest(url) : URLRequest(url: url)
             request.timeoutInterval = 90
+            if automatic { try await prepareCloud(request, video: false, token: token, lessonID: lessonID) }
+            transferStage = "Передача аудио на iPhone"
             let (temporary, response) = try await transfer(request, video: false, token: token, lessonID: lessonID)
             defer { try? fm.removeItem(at: temporary) }
             try ensureCurrent(token, lessonID: lessonID)
@@ -655,7 +696,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             automaticStatus = nil
         } catch {
             if isCurrent(token, lessonID: lessonID) {
-                automaticStatus = "Не удалось получить аудио. Проверь адрес, интернет и сервер. Сохранённые уроки доступны."
+                automaticStatus = "Не удалось получить аудио. " + (error as NSError).localizedDescription + " Сохранённые уроки доступны."
             }
         }
     }

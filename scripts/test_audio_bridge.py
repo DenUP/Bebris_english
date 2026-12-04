@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 import subprocess
 import threading
+import time
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 import audio_bridge as bridge
@@ -179,6 +180,49 @@ class BridgeTests(unittest.TestCase):
                         server.shutdown()
                         thread.join(3)
             self.assertFalse(media.exists())
+
+    def test_cloud_prepare_poll_then_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            video = "EJEKg2lkjW4"
+            token = "b" * 64
+            media = cache / (video + ".mp3")
+            started, release = threading.Event(), threading.Event()
+            def slow_audio(*args):
+                started.set()
+                if not release.wait(5):
+                    raise RuntimeError("test timed out")
+                media.write_bytes(b"audio")
+                return media
+            with patch.object(bridge, "CLOUD", True), patch.object(bridge, "get_audio", side_effect=slow_audio) as run:
+                handler = bridge.make_handler({video}, cache, ["youtube"], token)
+                with bridge.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    base = f"http://127.0.0.1:{server.server_port}"
+                    headers = {"Authorization": "Bearer " + token}
+                    endpoint = base + f"/prepare/audio/{video}.mp3"
+                    try:
+                        with urlopen(Request(endpoint, headers=headers), timeout=2) as response:
+                            self.assertEqual(response.status, 202)
+                        self.assertTrue(started.wait(2))
+                        with urlopen(Request(endpoint, headers=headers), timeout=2) as response:
+                            self.assertEqual(response.status, 202)
+                        self.assertEqual(run.call_count, 1)
+                        release.set()
+                        for _ in range(50):
+                            with urlopen(Request(endpoint, headers=headers), timeout=2) as response:
+                                if response.status == 200:
+                                    break
+                            time.sleep(0.02)
+                        else:
+                            self.fail("Preparation never completed")
+                        with urlopen(Request(base + f"/audio/{video}.mp3", headers=headers), timeout=2) as response:
+                            self.assertEqual(response.read(), b"audio")
+                    finally:
+                        release.set()
+                        server.shutdown()
+                        thread.join(3)
 
 
 if __name__ == "__main__":

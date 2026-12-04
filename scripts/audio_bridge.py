@@ -11,8 +11,9 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock, BoundedSemaphore
+from threading import Lock, BoundedSemaphore, Thread
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +52,8 @@ def get_audio(video_id, ids, cache, sources):
     if target.is_file() and target.stat().st_size > 0:
         return target
     for url in candidates(video_id, sources):
+        source = urlsplit(url).hostname
+        print(f'audio {video_id}: starting {source}', flush=True)
         try:
             with tempfile.TemporaryDirectory(dir=cache) as tmp:
                 output = Path(tmp) / "lesson.mp3"
@@ -66,7 +69,8 @@ def get_audio(video_id, ids, cache, sources):
                     output.replace(target)
                     (cache / (video_id + ".source")).write_text(url, encoding="utf-8")
                     return target
-        except (subprocess.SubprocessError, OSError):
+        except (subprocess.SubprocessError, OSError) as exc:
+            print(f"audio {video_id}: {source}: {type(exc).__name__}", flush=True)
             continue
     raise RuntimeError("No accessible authorized audio source")
 
@@ -84,6 +88,8 @@ def get_video(video_id, ids, cache, sources):
         source = source_file.read_text(encoding="utf-8").strip()
         allowed = [source] if source in allowed else []
     for url in allowed:
+        source = urlsplit(url).hostname
+        print(f"video {video_id}: starting {source}", flush=True)
         try:
             with tempfile.TemporaryDirectory(dir=cache) as tmp:
                 directory = Path(tmp)
@@ -114,7 +120,8 @@ def get_video(video_id, ids, cache, sources):
                 if output.is_file() and 0 < output.stat().st_size and (not CLOUD or output.stat().st_size <= CLOUD_LIMIT):
                     output.replace(target)
                     return target
-        except (subprocess.SubprocessError, OSError):
+        except (subprocess.SubprocessError, OSError) as exc:
+            print(f"video {video_id}: {source}: {type(exc).__name__}", flush=True)
             continue
     raise RuntimeError("No accessible authorized matching video source")
 
@@ -124,6 +131,31 @@ def make_handler(ids, cache, sources, token):
     active = set()
     audio_slots = BoundedSemaphore(1 if CLOUD else 2)
     video_slots = BoundedSemaphore(1)
+    # Separate preparation from transfer. Keep at most one prepared file per
+    # media type for 10 minutes, so unattended jobs cannot fill the free disk.
+    prepared = {}
+    failed = {}
+
+    def prepare(job, slots):
+        kind, video_id = job
+        media = None
+        try:
+            media = get_video(video_id, ids, cache, sources) if kind == "video" else get_audio(video_id, ids, cache, sources)
+            print(f"{kind} {video_id}: prepared {media.stat().st_size} bytes", flush=True)
+            with lock:
+                for old, (path, _) in list(prepared.items()):
+                    if old[0] == kind and old != job and old not in active:
+                        path.unlink(missing_ok=True)
+                        prepared.pop(old, None)
+                prepared[job] = (media, time.monotonic())
+        except Exception as exc:
+            print(f"{kind} {video_id}: preparation failed: {type(exc).__name__}", flush=True)
+            with lock:
+                failed[job] = time.monotonic()
+        finally:
+            with lock:
+                active.discard(job)
+                slots.release()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -150,6 +182,9 @@ def make_handler(ids, cache, sources, token):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            polling = CLOUD and len(path) == 5 and path[2] == "prepare"
+            if polling:
+                path = path[:2] + path[3:]
             if len(path) != 4 or not hmac.compare_digest(path[1], token) or path[2] not in ("audio", "video"):
                 self.send_error(404)
                 return
@@ -162,6 +197,33 @@ def make_handler(ids, cache, sources, token):
                 return
             job = (path[2], video_id)
             slots = video_slots if is_video else audio_slots
+            if polling:
+                with lock:
+                    now = time.monotonic()
+                    for old, (path, timestamp) in list(prepared.items()):
+                        if old not in active and now - timestamp > 600:
+                            path.unlink(missing_ok=True)
+                            prepared.pop(old, None)
+                    for old, timestamp in list(failed.items()):
+                        if now - timestamp > 30:
+                            failed.pop(old, None)
+                    if job in active:
+                        status = 202
+                    elif job in prepared and prepared[job][0].is_file():
+                        status = 200
+                    elif job in failed:
+                        status = 502
+                    elif not slots.acquire(blocking=False):
+                        status = 503
+                    else:
+                        active.add(job)
+                        Thread(target=prepare, args=(job, slots), daemon=True).start()
+                        status = 202
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
             with lock:
                 if job in active or not slots.acquire(blocking=False):
                     self.send_error(503, "Source busy; retry later")
@@ -191,6 +253,7 @@ def make_handler(ids, cache, sources, token):
                     except OSError:
                         pass
                 with lock:
+                    prepared.pop(job, None)
                     active.discard(job)
                     slots.release()
 
