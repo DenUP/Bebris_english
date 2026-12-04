@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 import MediaPlayer
 import UniformTypeIdentifiers
@@ -97,6 +98,9 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var lastSavedSecond = -1
     private let key = "BebrisEnglish.library.v1"
     @Published private(set) var automaticStatus: String?
+    @Published private(set) var videoBusy = false
+    @Published private(set) var videoStatus: String?
+    @Published private(set) var localVideoURL: URL?
     private let fm = FileManager.default
     private var folder: URL {
         fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -126,6 +130,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(routeChanged(_:)),
             name: AVAudioSession.routeChangeNotification, object: nil)
         loadSelected()
+        refreshVideo()
         let t = Timer(timeInterval: 0.1, target: self, selector: #selector(tick),
                       userInfo: nil, repeats: true)
         RunLoop.main.add(t, forMode: .common)
@@ -136,7 +141,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     var currentEntry: CatalogEntry? { CourseCatalog.byID[selected] }
     var currentTitle: String { title(for: selected) }
 
-    private func bridgeURL(_ address: String) -> URL? {
+    private func bridgeURL(_ address: String, video: Bool = false) -> URL? {
         let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let base = URL(string: raw), let host = base.host?.lowercased(),
               base.user == nil, base.password == nil, base.query == nil, base.fragment == nil,
@@ -144,7 +149,8 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
               videoID.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil,
               !isYouTube(host),
               base.scheme == "https" || (base.scheme == "http" && (host.hasSuffix(".local") || host == "localhost")) else { return nil }
-        return base.appendingPathComponent("audio").appendingPathComponent(videoID + ".mp3")
+        return base.appendingPathComponent(video ? "video" : "audio")
+            .appendingPathComponent(videoID + (video ? ".mp4" : ".mp3"))
     }
 
     func autoDownload(address: String) async {
@@ -158,6 +164,74 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if Task.isCancelled { automaticStatus = nil }
         else if ready { automaticStatus = nil }
     }
+    private var videoFile: URL? {
+        guard let id = currentEntry?.videoID,
+              id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil else { return nil }
+        return folder.appendingPathComponent(id + ".video.mp4")
+    }
+
+    private func refreshVideo() {
+        localVideoURL = videoFile.flatMap { fm.fileExists(atPath: $0.path) ? $0 : nil }
+        videoStatus = nil
+    }
+
+    func downloadVideo(address: String) async {
+        guard !busy, !videoBusy, ready, localVideoURL == nil, !Task.isCancelled,
+              let destination = videoFile else { return }
+        guard let url = bridgeURL(address, video: true) else {
+            videoStatus = "Укажи адрес сервера в настройках автозагрузки."
+            return
+        }
+        let lessonID = selected
+        videoBusy = true
+        videoStatus = "Скачиваем видео для просмотра без интернета…"
+        defer { videoBusy = false }
+        do {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 1200
+            request.allowsCellularAccess = false
+            let (temporary, response) = try await URLSession.shared.download(for: request)
+            defer { try? fm.removeItem(at: temporary) }
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  http.url?.host?.lowercased() == url.host?.lowercased(),
+                  http.url?.scheme == url.scheme,
+                  http.mimeType == "video/mp4" else { throw MediaError.download }
+            try Task.checkCancellation()
+            guard selected == lessonID, ready else { return }
+            // Validate using a URL with the correct extension.
+            let staged = folder.appendingPathComponent(UUID().uuidString + ".video.mp4")
+            try fm.moveItem(at: temporary, to: staged)
+            defer { try? fm.removeItem(at: staged) }
+            let asset = AVURLAsset(url: staged)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let videoDuration = try await asset.load(.duration).seconds
+            guard !tracks.isEmpty, videoDuration.isFinite, videoDuration > 0 else { throw MediaError.unsupported }
+            try Task.checkCancellation()
+            guard selected == lessonID, ready else { return }
+            guard abs(videoDuration - duration) <= 2 else {
+                videoStatus = "Видео и аудио различаются по длительности. Нельзя надёжно синхронизировать."
+                return
+            }
+            try fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                                 ofItemAtPath: staged.path)
+            if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+            try fm.moveItem(at: staged, to: destination)
+            localVideoURL = destination
+            videoStatus = nil
+        } catch {
+            if selected == lessonID {
+                videoStatus = Task.isCancelled ? nil : "Не удалось скачать видео. Проверь Wi-Fi и обновлённый сервер."
+            }
+        }
+    }
+
+    func removeVideo() {
+        guard !videoBusy, let url = localVideoURL else { return }
+        do { try fm.removeItem(at: url); refreshVideo() }
+        catch { self.error = error.localizedDescription }
+    }
+
     func title(for id: String) -> String { CourseCatalog.byID[id]?.displayTitle ?? "Урок " + id }
     var rate: Float { library.rate }
     var ready: Bool { player != nil }
@@ -180,17 +254,18 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func select(_ id: String) {
-        guard !busy, id != selected, library.lessons.contains(where: { $0.id == id }) else { return }
+        guard !busy, !videoBusy, id != selected, library.lessons.contains(where: { $0.id == id }) else { return }
         pause()
         library.selected = id
         automaticStatus = nil
         loadSelected()
+        refreshVideo()
         save()
     }
 
     func addLesson(_ raw: String) {
         let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, !id.isEmpty, id.count <= 40 else { return }
+        guard !busy, !videoBusy, !id.isEmpty, id.count <= 40 else { return }
         if !library.lessons.contains(where: { $0.id == id }) {
             library.lessons.append(Lesson(id: id))
         }
@@ -375,7 +450,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func importFile(_ url: URL) async {
-        guard !busy else { return }
+        guard !busy, !videoBusy else { return }
         busy = true
         defer { busy = false }
         let access = url.startAccessingSecurityScopedResource()
@@ -386,7 +461,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     // Only direct, authorized HTTPS media URLs. No YouTube extraction or DRM bypass.
     func download(_ raw: String, automatic: Bool = false) async {
-        guard !busy else { return }
+        guard !busy, !videoBusy else { return }
         busy = true
         defer { busy = false }
         do {
@@ -454,6 +529,8 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         guard let i = library.lessons.firstIndex(where: { $0.id == selected }) else { return }
         pause()
         let old = library.lessons[i].file
+        // A replaced audio file may come from a different cut. Drop its old picture.
+        if let video = localVideoURL { try fm.removeItem(at: video); refreshVideo() }
         library.lessons[i].file = filename
         library.lessons[i].position = 0
         loadSelected()
@@ -463,7 +540,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func removeCurrent() {
-        guard !busy, let i = library.lessons.firstIndex(where: { $0.id == selected }) else { return }
+        guard !busy, !videoBusy, let i = library.lessons.firstIndex(where: { $0.id == selected }) else { return }
         pause()
         if let file = library.lessons[i].file {
             do {
@@ -471,6 +548,7 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
             } catch { self.error = error.localizedDescription; return }
         }
+        if let video = localVideoURL { try? fm.removeItem(at: video); refreshVideo() }
         library.lessons[i].file = nil
         library.lessons[i].position = 0
         loadSelected()
@@ -502,6 +580,9 @@ struct PlayerView: View {
     @AppStorage("BebrisEnglish.bridgeAddress") private var bridgeAddress = ""
     @State private var draftAddress = ""
     @State private var retryNumber = 0
+    @AppStorage("BebrisEnglish.autoVideo") private var autoVideo = false
+    @State private var videoVisible = false
+    @State private var removeVideoConfirmation = false
 
     private var filteredLessons: [Lesson] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -547,6 +628,10 @@ struct PlayerView: View {
 
     var body: some View {
         mediaImportView
+        .confirmationDialog("Удалить только видео? Аудио и позиция сохранятся.", isPresented: $removeVideoConfirmation, titleVisibility: .visible) {
+            Button("Удалить видео", role: .destructive) { videoVisible = false; model.removeVideo() }
+            Button("Отмена", role: .cancel) {}
+        }
         .alert("Не удалось выполнить действие", isPresented: Binding(get: { model.error != nil },
             set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
@@ -565,9 +650,12 @@ struct PlayerView: View {
         playerNavigation
         .tint(.orange)
         .onAppear { draftAddress = bridgeAddress }
-        .task(id: model.selected + "|" + bridgeAddress + "|" + String(autoDownloadEnabled) + "|" + String(retryNumber)) {
+        .task(id: model.selected + "|" + bridgeAddress + "|" + String(autoDownloadEnabled) + "|" + String(autoVideo) + "|" + String(retryNumber)) {
             if autoDownloadEnabled { await model.autoDownload(address: bridgeAddress) }
+            if autoVideo, !bridgeAddress.isEmpty, !Task.isCancelled { await model.downloadVideo(address: bridgeAddress) }
         }
+        .onChange(of: model.selected) { _ in videoVisible = false }
+        .onChange(of: model.localVideoURL) { url in if url == nil { videoVisible = false } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .movie]) { result in
             switch result {
             case .success(let url): Task { await model.importFile(url) }
@@ -612,6 +700,11 @@ struct PlayerView: View {
     private var playerCard: some View {
         VStack(alignment: .leading, spacing: 15) {
             lessonHeader
+            videoControls
+            if videoVisible, let url = model.localVideoURL, model.ready {
+                SynchronizedLessonVideo(model: model, url: url)
+                    .id(url)
+            }
             playbackProgress
             playbackControls
             loopControls
@@ -636,6 +729,36 @@ struct PlayerView: View {
         Label(model.ready ? "Доступен без интернета" : "Файл ещё не добавлен",
               systemImage: model.ready ? "checkmark.circle.fill" : "arrow.down.circle")
             .foregroundStyle(model.ready ? Color.green : Color.secondary)
+    }
+
+    @ViewBuilder
+    private var videoControls: some View {
+        if model.currentEntry?.videoID != nil {
+            if model.localVideoURL != nil, model.ready {
+                Button { videoVisible.toggle() } label: {
+                    Label(videoVisible ? "Аудио" : "Видео",
+                          systemImage: videoVisible ? "headphones" : "video.fill")
+                        .frame(maxWidth: .infinity)
+                }.buttonStyle(.bordered)
+                Text("Видео доступно без интернета").font(.caption).foregroundStyle(.secondary)
+            } else if model.videoBusy {
+                ProgressView("Загрузка видео…")
+            } else {
+                Button {
+                    Task {
+                        await model.downloadVideo(address: bridgeAddress)
+                        if model.localVideoURL != nil, !catalogOpen { videoVisible = true }
+                    }
+                } label: {
+                    Label("Скачать видео", systemImage: "video.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }.buttonStyle(.bordered)
+                    .disabled(!model.ready || model.busy)
+            }
+            if let status = model.videoStatus, model.localVideoURL == nil, !model.videoBusy {
+                Text(status).font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
     @ViewBuilder
@@ -701,7 +824,7 @@ struct PlayerView: View {
         }
         if !model.ready, !bridgeAddress.isEmpty, model.currentEntry != nil {
             Button("Скачать урок автоматически") { retryNumber += 1 }
-                .buttonStyle(.borderedProminent).disabled(model.busy || !autoDownloadEnabled)
+                .buttonStyle(.borderedProminent).disabled(model.busy || model.videoBusy || !autoDownloadEnabled)
         }
     }
 
@@ -709,6 +832,8 @@ struct PlayerView: View {
     private var automaticDownloadSettings: some View {
         DisclosureGroup("Настройки автозагрузки") {
             Toggle("Скачивать при открытии урока", isOn: $autoDownloadEnabled)
+            Toggle("Также скачивать видео по Wi-Fi", isOn: $autoVideo)
+            Text("Видео занимает больше памяти. Аудио остаётся основным режимом.").font(.caption).foregroundStyle(.secondary)
             SecureField("Адрес личного сервера", text: $draftAddress)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .textFieldStyle(.roundedBorder)
@@ -718,7 +843,7 @@ struct PlayerView: View {
             }
             Text(bridgeAddress.isEmpty ? "Скопируй адрес из терминала MacBook." : "Адрес сохранён. Локальная сеть или HTTPS.")
                 .font(.caption).foregroundStyle(.secondary)
-        }.disabled(model.busy)
+        }.disabled(model.busy || model.videoBusy)
     }
 
     @ViewBuilder
@@ -726,7 +851,7 @@ struct PlayerView: View {
         Button { requestMedia(download: false) } label: {
             Label("Импорт из «Файлов»", systemImage: "folder")
                 .frame(maxWidth: .infinity, minHeight: 34)
-        }.buttonStyle(.borderedProminent).disabled(model.busy)
+        }.buttonStyle(.borderedProminent).disabled(model.busy || model.videoBusy)
     }
 
     @ViewBuilder
@@ -738,7 +863,7 @@ struct PlayerView: View {
             Text("Только разрешённая ссылка на сам медиафайл, не на YouTube.")
                 .font(.caption).foregroundStyle(.secondary)
             Button("Скачать аудио") { requestMedia(download: true) }
-                .disabled(model.busy || sourceURL.isEmpty)
+                .disabled(model.busy || model.videoBusy || sourceURL.isEmpty)
         }
     }
 
@@ -748,9 +873,13 @@ struct PlayerView: View {
             Text("Каталог пока неполный: неподтверждённые названия обозначены номерами позиций.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        if model.localVideoURL != nil {
+            Button("Удалить только видео", role: .destructive) { removeVideoConfirmation = true }
+                .disabled(model.busy || model.videoBusy)
+        }
         if model.ready {
             Button("Удалить аудио текущего урока", role: .destructive) { removeConfirmation = true }
-                .disabled(model.busy)
+                .disabled(model.busy || model.videoBusy)
         }
     }
 
@@ -758,8 +887,8 @@ struct PlayerView: View {
         ScrollViewReader { proxy in
             List {
                 Toggle("Только скачанные", isOn: $offlineOnly)
-                if model.busy {
-                    Text("Идёт подготовка аудио. Выбор другого урока будет доступен после завершения.")
+                if model.busy || model.videoBusy {
+                    Text("Идёт подготовка медиа. Выбор другого урока будет доступен после завершения.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Оранжевый плейлист · \(CourseCatalog.count)") {
@@ -778,7 +907,7 @@ struct PlayerView: View {
                             newLesson = ""
                             catalogOpen = false
                         }
-                        .disabled(model.busy || newLesson.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .disabled(model.busy || model.videoBusy || newLesson.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
             }
@@ -848,8 +977,85 @@ struct PlayerView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(model.busy)
+        .disabled(model.busy || model.videoBusy)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 
+}
+
+
+// The existing audio player is the only clock and sound source.
+// The video file contains no audio; hiding it never changes the lesson position.
+private struct SynchronizedLessonVideo: View {
+    @ObservedObject var model: LessonPlayer
+    let url: URL
+    @Environment(\.scenePhase) private var phase
+    @State private var picture = AVPlayer()
+    @State private var visible = false
+    @State private var seekPending = false
+
+    var body: some View {
+        SilentVideoSurface(player: picture)
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .accessibilityLabel("Видео текущего урока")
+            .onAppear {
+                picture.isMuted = true
+                picture.automaticallyWaitsToMinimizeStalling = false
+                picture.replaceCurrentItem(with: AVPlayerItem(url: url))
+                visible = true
+                synchronize(force: true)
+            }
+            .onDisappear {
+                visible = false
+                picture.pause()
+                picture.replaceCurrentItem(with: nil)
+            }
+            .onChange(of: model.position) { _ in synchronize() }
+            .onChange(of: model.playing) { _ in synchronize(force: true) }
+            .onChange(of: model.rate) { _ in synchronize(force: true) }
+            .onChange(of: phase) { _ in synchronize(force: true) }
+    }
+
+    private func synchronize(force: Bool = false) {
+        guard visible, phase == .active else { picture.pause(); return }
+        if !model.playing { picture.pause() }
+        guard !seekPending else { return }
+        let time = picture.currentTime().seconds
+        let target = model.position
+        guard target.isFinite else { return }
+        if force || !time.isFinite || abs(time - target) > (model.playing ? 0.6 : 0.1) {
+            seekPending = true
+            let tolerance = CMTime(seconds: 0.05, preferredTimescale: 600)
+            picture.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                         toleranceBefore: tolerance, toleranceAfter: tolerance) { _ in
+                DispatchQueue.main.async {
+                    seekPending = false
+                    guard visible, phase == .active else { picture.pause(); return }
+                    if model.playing { picture.rate = model.rate } else { picture.pause() }
+                }
+            }
+        } else if model.playing && picture.rate != model.rate {
+            picture.rate = model.rate
+        }
+    }
+}
+
+private struct SilentVideoSurface: UIViewRepresentable {
+    let player: AVPlayer
+    final class Surface: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+    }
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface()
+        view.backgroundColor = .black
+        if let layer = view.layer as? AVPlayerLayer {
+            layer.player = player
+            layer.videoGravity = .resizeAspect
+        }
+        return view
+    }
+    func updateUIView(_ uiView: Surface, context: Context) {
+        (uiView.layer as? AVPlayerLayer)?.player = player
+    }
 }

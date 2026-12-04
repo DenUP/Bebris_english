@@ -58,10 +58,51 @@ def get_audio(video_id, ids, cache, sources):
                 ], check=True, timeout=180, stdout=subprocess.DEVNULL)
                 if output.is_file() and output.stat().st_size > 0:
                     output.replace(target)
+                    (cache / (video_id + ".source")).write_text(url, encoding="utf-8")
                     return target
         except (subprocess.SubprocessError, OSError):
             continue
     raise RuntimeError("No accessible authorized audio source")
+
+
+def get_video(video_id, ids, cache, sources):
+    """Prepare a silent H.264 picture, using the audio's source when recorded."""
+    if video_id not in ids or not VIDEO_ID.fullmatch(video_id):
+        raise ValueError("Unknown lesson")
+    target = cache / (video_id + ".video.mp4")
+    if target.is_file() and target.stat().st_size > 0:
+        return target
+    allowed = list(candidates(video_id, sources))
+    source_file = cache / (video_id + ".source")
+    if source_file.is_file():
+        source = source_file.read_text(encoding="utf-8").strip()
+        allowed = [source] if source in allowed else []
+    for url in allowed:
+        try:
+            with tempfile.TemporaryDirectory(dir=cache) as tmp:
+                directory = Path(tmp)
+                subprocess.run([
+                    "yt-dlp", "--ignore-config", "--no-playlist", "--no-progress",
+                    "--socket-timeout", "15", "--retries", "1", "--fragment-retries", "1",
+                    "-f", "bv*[height<=720]/b[height<=720]",
+                    "-o", str(directory / "source.%(ext)s"), "--", url
+                ], check=True, timeout=300, stdout=subprocess.DEVNULL)
+                inputs = [p for p in directory.glob("source.*") if p.is_file()]
+                if len(inputs) != 1:
+                    continue
+                output = directory / "picture.mp4"
+                subprocess.run([
+                    "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(inputs[0]),
+                    "-map", "0:v:0", "-an", "-sn", "-dn", "-c:v", "libx264",
+                    "-preset", "fast", "-crf", "24", "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart", str(output)
+                ], check=True, timeout=420, stdout=subprocess.DEVNULL)
+                if output.is_file() and output.stat().st_size > 0:
+                    output.replace(target)
+                    return target
+        except (subprocess.SubprocessError, OSError):
+            continue
+    raise RuntimeError("No accessible authorized matching video source")
 
 
 def make_handler(ids, cache, sources, token):
@@ -74,12 +115,14 @@ def make_handler(ids, cache, sources, token):
 
         def do_GET(self):
             path = urlsplit(self.path).path.split("/")
-            if len(path) != 4 or not hmac.compare_digest(path[1], token) or path[2] != "audio":
+            if len(path) != 4 or not hmac.compare_digest(path[1], token) or path[2] not in ("audio", "video"):
                 self.send_error(404)
                 return
             name = path[3]
-            video_id = name.removesuffix(".mp3")
-            if not name.endswith(".mp3") or video_id not in ids:
+            is_video = path[2] == "video"
+            suffix = ".mp4" if is_video else ".mp3"
+            video_id = name.removesuffix(suffix)
+            if not name.endswith(suffix) or video_id not in ids:
                 self.send_error(404)
                 return
             if not lock.acquire(blocking=False):
@@ -87,17 +130,17 @@ def make_handler(ids, cache, sources, token):
                 return
             try:
                 try:
-                    audio = get_audio(video_id, ids, cache, sources)
+                    media = get_video(video_id, ids, cache, sources) if is_video else get_audio(video_id, ids, cache, sources)
                 except (ValueError, RuntimeError, OSError):
                     self.send_error(502, "Audio source unavailable")
                     return
                 self.send_response(200)
-                self.send_header("Content-Type", "audio/mpeg")
-                self.send_header("Content-Length", str(audio.stat().st_size))
-                self.send_header("Content-Disposition", 'attachment; filename="' + video_id + '.mp3"')
+                self.send_header("Content-Type", "video/mp4" if is_video else "audio/mpeg")
+                self.send_header("Content-Length", str(media.stat().st_size))
+                self.send_header("Content-Disposition", 'attachment; filename="' + video_id + suffix + '"')
                 self.send_header("Cache-Control", "private, no-store")
                 self.end_headers()
-                with audio.open("rb") as stream:
+                with media.open("rb") as stream:
                     shutil.copyfileobj(stream, self.wfile)
             except (BrokenPipeError, ConnectionResetError):
                 pass
