@@ -24,6 +24,7 @@ public class MainActivity extends Activity {
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private List<Lesson> lessons;
+    private Set<String> cloudIds=Collections.emptySet();
     private Lesson selected;
     private PlaybackService playback;
     private boolean bound, visible, seeking, wantsVideo;
@@ -55,7 +56,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         settings=getSharedPreferences("settings",MODE_PRIVATE);
         settings.edit().remove("token").apply();
-        try{lessons=Lesson.load(this);}catch(Exception e){new AlertDialog.Builder(this).setMessage("Каталог не читается").setPositiveButton("Закрыть",(d,w)->finish()).show();return;}
+        try{lessons=Lesson.load(this);cloudIds=Lesson.cloudIds(this);}catch(Exception e){new AlertDialog.Builder(this).setMessage("Каталог не читается").setPositiveButton("Закрыть",(d,w)->finish()).show();return;}
         String id=getSharedPreferences("progress",MODE_PRIVATE).getString("selected","Hp9wUEDasY4");
         selected=lessons.get(0);for(Lesson l:lessons)if(l.id.equals(id)){selected=l;break;}
         createUI();render();
@@ -133,9 +134,9 @@ public class MainActivity extends Activity {
         if(title==null||selected==null)return;
         title.setText(selected.title);details.setText("Видео "+selected.index+" из "+lessons.size()+" · "+Lesson.time(selected.seconds*1000)+"\nОранжевый плейлист");
         boolean audio=Lesson.audio(this,selected.id).isFile(),clip=Lesson.video(this,selected.id).isFile();
-        offline.setText(audio?"✓ Доступен без интернета":job!=null?"Подготовка аудио…":"Аудио не загружено");offline.setTextColor(audio?0xff55cf77:MUTED);
+        offline.setText(audio?"✓ Доступен без интернета":job!=null?"Подготовка аудио…":cloudIds.contains(selected.id)?"Доступен для загрузки":"Пока нет облачного источника");offline.setTextColor(audio?0xff55cf77:MUTED);
         videoButton.setText(pictureId.isEmpty()?(clip?"Видео":"Скачать видео"):"Аудио");
-        videoButton.setEnabled(audio&&(job==null||clip));
+        videoButton.setEnabled(audio&&(clip||(job==null&&cloudIds.contains(selected.id))));
         status.setText(progress);cancel.setVisibility(job==null?View.GONE:View.VISIBLE);importButton.setEnabled(job==null);
         refresh();
     }
@@ -161,6 +162,8 @@ public class MainActivity extends Activity {
     private void catalog(){
         LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);layout.setPadding(dp(12),0,dp(12),0);
         EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Название или позиция видео");layout.addView(search);
+        CheckBox available=new CheckBox(this);available.setText("Доступные для загрузки и офлайн");available.setChecked(true);layout.addView(available);
+        layout.addView(label("В облачном каталоге: "+cloudIds.size()+" из "+lessons.size(),13,MUTED));
         CheckBox local=new CheckBox(this);local.setText("Только скачанные");layout.addView(local);
         ListView list=new ListView(this);layout.addView(list,new LinearLayout.LayoutParams(-1,dp(420)));
         ArrayList<Lesson> shown=new ArrayList<>();ArrayList<String> labels=new ArrayList<>();
@@ -171,14 +174,16 @@ public class MainActivity extends Activity {
             for(Lesson l:lessons){
                 boolean ready=Lesson.audio(this,l.id).isFile();
                 if(local.isChecked()&&!ready)continue;
+                if(available.isChecked()&&!ready&&!cloudIds.contains(l.id))continue;
                 if(!query.isEmpty()&&!l.title.toLowerCase(Locale.ROOT).contains(query)&&!String.valueOf(l.index).equals(query))continue;
                 if(l.id.equals(selected.id))current=shown.size();
-                shown.add(l);labels.add((l.id.equals(selected.id)?"✓ ":"")+"№"+l.index+" · "+Lesson.time(l.seconds*1000)+"\n"+l.title+"\n"+(ready?"Офлайн":"Не загружен"));
+                shown.add(l);labels.add((l.id.equals(selected.id)?"✓ ":"")+"№"+l.index+" · "+Lesson.time(l.seconds*1000)+"\n"+l.title+"\n"+(ready?"Офлайн":cloudIds.contains(l.id)?"Доступен для загрузки":"Нет облачного источника"));
             }
             adapter.notifyDataSetChanged();if(query.isEmpty()&&current>=0)list.setSelection(current);
         };
         search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){filter.run();}public void afterTextChanged(Editable e){}});
         local.setOnCheckedChangeListener((b,c)->filter.run());
+        available.setOnCheckedChangeListener((b,c)->filter.run());
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Все видео").setView(layout).setNegativeButton("Закрыть",null).create();
         list.setOnItemClickListener((p,v,pos,id)->{Lesson l=shown.get(pos);dialog.dismiss();choose(l);});filter.run();dialog.show();
     }
@@ -206,7 +211,7 @@ public class MainActivity extends Activity {
     }
     private boolean wifi(){return wifiNetwork()!=null;}
     private void maybeDownload(){
-        if(!visible||job!=null)return;
+        if(!visible||job!=null||!cloudIds.contains(selected.id))return;
         if(!Lesson.audio(this,selected.id).isFile()&&settings.getBoolean("autoAudio",true))download(false);
         else if(Lesson.audio(this,selected.id).isFile()&&!Lesson.video(this,selected.id).isFile()&&settings.getBoolean("autoVideo",false)&&wifi())download(true);
     }
@@ -215,6 +220,7 @@ public class MainActivity extends Activity {
     }
     private void download(boolean clip){
         if(job!=null)return;
+        if(!cloudIds.contains(selected.id)){wantsVideo=false;progress="Для этого урока пока нет облачного источника. Выберите доступный урок или импортируйте аудио.";render();return;}
         Network network=clip?wifiNetwork():null;
         if(clip&&network==null){progress="Видео скачивается по Wi-Fi";render();return;}
         final Lesson lesson=selected;final int gen=++generation;final Cloud task=new Cloud(network);cloud=task;

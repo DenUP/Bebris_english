@@ -11,7 +11,7 @@ Android-версия неофициального приложения по ур
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android)
 ![Java](https://img.shields.io/badge/Java-17-FF8A2A?style=flat-square)
 [![License](https://img.shields.io/badge/License-MIT-FF8A2A?style=flat-square)](LICENSE)
-![Version](https://img.shields.io/badge/Version-0.2-FF8A2A?style=flat-square)
+![Version](https://img.shields.io/badge/Version-0.3-FF8A2A?style=flat-square)
 ![Offline](https://img.shields.io/badge/Offline-Audio%20%26%20Video-2EA44F?style=flat-square)
 
 [![Stars](https://img.shields.io/github/stars/DenUP/Bebris_english?style=flat-square&logo=github&color=FF8A2A)](https://github.com/DenUP/Bebris_english/stargazers)
@@ -78,3 +78,7 @@ APK: app/build/outputs/apk/debug/app-debug.apk. Можно также откры
 ### Windows / Android Studio
 
 Открыть именно папку `android` как отдельный Gradle-проект (не корень репозитория). Для Windows: `gradlew.bat assembleDebug` из папки `android`. Выбрать Gradle JDK 17 (совместимый JDK, не ниже 17; для предсказуемости рекомендуем 17), установить SDK Platform 35. Gradle Wrapper взят из официального тега Gradle v8.9.0, дистрибутив проверяется по SHA-256. Файлы Wrapper лицензированы Apache-2.0, см. `android/gradle/LICENSE`.
+
+### Android 0.3 — доступность уроков
+
+Каталог по умолчанию показывает 177 сопоставленных облачных записей и локальные файлы. Снятие фильтра показывает все 1033 позиции с обозначениями доступности. Практика урока 7 (№16, b34X_3Nb-cE) отсутствует в облачном каталоге; основной урок 7 (№15) сопоставлен. Для отсутствующих записей автоматический сетевой запрос не запускается. Это локальная карта кандидатов, а не гарантия фактической загрузки. Синхронизация карты с сервером пока ручная. Серверный API не изменён.

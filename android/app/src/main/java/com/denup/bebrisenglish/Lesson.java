@@ -29,6 +29,20 @@ final class Lesson {
             return result;
         }
     }
+    static Set<String> cloudIds(Context context) throws Exception {
+        try (InputStream input=context.getAssets().open("boosty_catalog.json")) {
+            ByteArrayOutputStream data=new ByteArrayOutputStream();
+            byte[] buffer=new byte[16384]; int n;
+            while((n=input.read(buffer))!=-1) data.write(buffer,0,n);
+            JSONArray array=new JSONArray(data.toString("UTF-8"));
+            Set<String> ids=new HashSet<>();
+            for(int i=0;i<array.length();i++){
+                String id=array.getJSONObject(i).getString("videoID");
+                if(!id.matches("[A-Za-z0-9_-]{11}")||!ids.add(id))throw new IOException("Invalid cloud catalog");
+            }
+            return ids;
+        }
+    }
     static File audio(Context c,String id){return new File(c.getFilesDir(),id+".audio");}
     static File video(Context c,String id){return new File(c.getFilesDir(),id+".video.mp4");}
     static String time(int ms){int s=Math.max(0,ms/1000);return String.format(Locale.ROOT,"%d:%02d",s/60,s%60);}
