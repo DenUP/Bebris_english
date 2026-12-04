@@ -9,6 +9,8 @@ final class Cloud {
     static final String BASE="https://bebris-english-bridge.onrender.com";
     static final long LIMIT=128L*1024*1024;
     interface Progress { void report(String message); }
+    private final android.net.Network network;
+    Cloud(android.net.Network network){this.network=network;}
     private volatile boolean cancelled;
     private volatile HttpURLConnection connection;
     void cancel(){cancelled=true; HttpURLConnection c=connection; if(c!=null)c.disconnect();}
@@ -18,7 +20,8 @@ final class Cloud {
     private HttpURLConnection open(String path,String token,int timeout) throws IOException {
         check();
         if(!token.matches("[A-Za-z0-9_-]{32,}"))throw new IOException("Настройте личный ключ облака");
-        HttpURLConnection c=(HttpURLConnection)new URL(BASE+path).openConnection();
+        URL url=new URL(BASE+path);
+        HttpURLConnection c=(HttpURLConnection)(network==null?url.openConnection():network.openConnection(url));
         c.setInstanceFollowRedirects(false);c.setConnectTimeout(timeout);c.setReadTimeout(timeout);
         c.setRequestProperty("Authorization","Bearer "+token);connection=c;check();return c;
     }

@@ -89,7 +89,7 @@ public class MainActivity extends Activity {
         details=label("",14,MUTED);card.addView(details);
         offline=label("",16,0xff55cf77);card.addView(offline);
         videoButton=button("Видео",this::toggleVideo);card.addView(videoButton);
-        video=new VideoView(this);video.setVisibility(View.GONE);card.addView(video,new LinearLayout.LayoutParams(-1,dp(195)));
+        video=new VideoView(this);video.setAudioFocusRequest(android.media.AudioManager.AUDIOFOCUS_NONE);video.setVisibility(View.GONE);card.addView(video,new LinearLayout.LayoutParams(-1,dp(195)));
         video.setOnPreparedListener(p->{picture=p;pictureReady=true;p.setVolume(0,0);refreshPicture();});
         video.setOnErrorListener((p,w,e)->{hidePicture();progress="Ошибка открытия видео";render();return true;});
         seek=new SeekBar(this);seek.setProgressTintList(android.content.res.ColorStateList.valueOf(ORANGE));card.addView(seek);
@@ -198,10 +198,14 @@ public class MainActivity extends Activity {
         String[] names={"0.75×","1.00×","1.25×","1.50×"};float[] values={.75f,1f,1.25f,1.5f};
         new AlertDialog.Builder(this).setTitle("Скорость").setItems(names,(d,w)->{if(playback!=null)playback.speed(values[w]);refresh();}).show();
     }
-    private boolean wifi(){
+    private Network wifiNetwork(){
         ConnectivityManager c=getSystemService(ConnectivityManager.class);
-        NetworkCapabilities cap=c.getNetworkCapabilities(c.getActiveNetwork());return cap!=null&&cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+        Network network=c.getActiveNetwork();
+        if(network==null)return null;
+        NetworkCapabilities cap=c.getNetworkCapabilities(network);
+        return cap!=null&&cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)?network:null;
     }
+    private boolean wifi(){return wifiNetwork()!=null;}
     private void maybeDownload(){
         if(!visible||job!=null||settings.getString("token","").isEmpty())return;
         if(!Lesson.audio(this,selected.id).isFile()&&settings.getBoolean("autoAudio",true))download(false);
@@ -213,8 +217,9 @@ public class MainActivity extends Activity {
     private void download(boolean clip){
         if(job!=null)return;String token=settings.getString("token","");
         if(token.isEmpty()){progress="Сначала настройте личный ключ облака";render();return;}
-        if(clip&&!wifi()){progress="Видео скачивается по Wi-Fi";render();return;}
-        final Lesson lesson=selected;final int gen=++generation;final Cloud task=new Cloud();cloud=task;
+        Network network=clip?wifiNetwork():null;
+        if(clip&&network==null){progress="Видео скачивается по Wi-Fi";render();return;}
+        final Lesson lesson=selected;final int gen=++generation;final Cloud task=new Cloud(network);cloud=task;
         progress="Начало загрузки";job=worker.submit(()->{
             try{
                 File tmp=task.fetch(lesson,clip,token,getFilesDir(),message->ui.post(()->{if(gen==generation){progress=message;render();}}));
