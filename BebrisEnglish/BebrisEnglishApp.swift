@@ -742,6 +742,15 @@ struct BebrisEnglishApp: App {
     }
 }
 
+private enum PersonalCloud {
+    static let base = "https://bebris-english-bridge.onrender.com"
+    static var address: String? {
+        guard let token = Bundle.main.object(forInfoDictionaryKey: "BebrisBridgeToken") as? String,
+              token.range(of: "^[A-Za-z0-9_-]{32,}$", options: .regularExpression) != nil else { return nil }
+        return base + "/" + token
+    }
+}
+
 struct PlayerView: View {
     @ObservedObject var model: LessonPlayer
     @State private var importing = false
@@ -750,7 +759,8 @@ struct PlayerView: View {
     @State private var catalogOpen = false
     @State private var offlineOnly = false
     @AppStorage("BebrisEnglish.autoDownload") private var autoDownloadEnabled = true
-    @AppStorage("BebrisEnglish.bridgeAddress") private var bridgeAddress = ""
+    @AppStorage("BebrisEnglish.bridgeAddress") private var manualBridgeAddress = ""
+    private var bridgeAddress: String { PersonalCloud.address ?? manualBridgeAddress }
     @State private var draftAddress = ""
     @State private var retryNumber = 0
     @AppStorage("BebrisEnglish.autoVideo") private var autoVideo = false
@@ -823,7 +833,7 @@ struct PlayerView: View {
     private var mediaImportView: some View {
         playerNavigation
         .tint(.orange)
-        .onAppear { draftAddress = bridgeAddress }
+        .onAppear { draftAddress = manualBridgeAddress }
         .task(id: model.selected + "|" + bridgeAddress + "|" + String(autoDownloadEnabled) + "|" + String(autoVideo) + "|" + String(retryNumber)) {
             model.startAutomatic(address: bridgeAddress, audio: autoDownloadEnabled, video: autoVideo)
         }
@@ -866,7 +876,7 @@ struct PlayerView: View {
                 automaticDownloadStatus
                 automaticDownloadSettings
                 importControl
-                directDownloadSettings
+                if PersonalCloud.address == nil { directDownloadSettings }
                 maintenanceControls
             }
             .padding(16)
@@ -897,9 +907,6 @@ struct PlayerView: View {
         if let entry = model.currentEntry {
             Text("Видео \(entry.index) из \(CourseCatalog.count)" + (entry.seconds.map { " · " + clock(Double($0)) } ?? ""))
                 .font(.subheadline).foregroundStyle(.secondary)
-            if let url = entry.youtubeURL {
-                Link("Открыть оригинал на YouTube", destination: url).font(.caption)
-            }
         }
         Text("Оранжевый плейлист").foregroundStyle(.secondary)
         Label(model.ready ? "Доступен без интернета" : "Файл ещё не добавлен",
@@ -1044,15 +1051,24 @@ struct PlayerView: View {
             Toggle("Скачивать при открытии урока", isOn: $autoDownloadEnabled)
             Toggle("Также скачивать видео по Wi-Fi", isOn: $autoVideo)
             Text("Видео занимает больше памяти. Аудио остаётся основным режимом.").font(.caption).foregroundStyle(.secondary)
-            SecureField("Адрес личного сервера", text: $draftAddress)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .textFieldStyle(.roundedBorder)
-            Button("Сохранить адрес") {
-                bridgeAddress = draftAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-                retryNumber += 1
+            if PersonalCloud.address != nil {
+                Label("Облако настроено", systemImage: "cloud.fill")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("Уроки загружаются автоматически. Компьютер не нужен.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                DisclosureGroup("Дополнительные настройки подключения") {
+                    SecureField("Адрес личного сервера", text: $draftAddress)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .textFieldStyle(.roundedBorder)
+                    Button("Сохранить адрес") {
+                        manualBridgeAddress = draftAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                        retryNumber += 1
+                    }
+                    Text("Для личной облачной сборки выполни setup_cloud.py на Mac.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
-            Text(bridgeAddress.isEmpty ? "Вставь личный адрес Render или адрес локального сервера." : "Адрес сохранён. Локальная сеть или HTTPS.")
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
 

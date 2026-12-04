@@ -1,0 +1,3 @@
+// Personal credentials are never checked into Git.
+BEBRIS_BRIDGE_TOKEN =
+#include? "Private.xcconfig"

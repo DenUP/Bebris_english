@@ -11,3 +11,6 @@ xcuserdata/
 
 __pycache__/
 *.pyc
+
+# Personal cloud credentials
+/Config/Private.xcconfig

@@ -6,4 +6,7 @@
 <key>NSLocalNetworkUsageDescription</key><string>Получение аудио уроков с твоего MacBook по домашней сети.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>UILaunchScreen</key><dict/>
-</dict></plist>
+    <key>BebrisBridgeToken</key>
+    <string>$(BEBRIS_BRIDGE_TOKEN)</string>
+</dict>
+</plist>
