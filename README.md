@@ -11,7 +11,7 @@
 [![iOS](https://img.shields.io/badge/iOS-16%2B-FF8A2A?style=flat-square&logo=apple&logoColor=white)](https://developer.apple.com/ios/)
 [![SwiftUI](https://img.shields.io/badge/SwiftUI-Native-FF8A2A?style=flat-square&logo=swift&logoColor=white)](https://developer.apple.com/xcode/swiftui/)
 [![License](https://img.shields.io/badge/License-MIT-FF8A2A?style=flat-square)](LICENSE)
-![iOS version](https://img.shields.io/badge/iOS_version-0.9-FF8A2A?style=flat-square)
+![iOS version](https://img.shields.io/badge/iOS_version-0.10-FF8A2A?style=flat-square)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/DenUP/Bebris_english/tree/android)
 ![Offline](https://img.shields.io/badge/Offline-Audio%20%26%20Video-2EA44F?style=flat-square)
 
@@ -111,7 +111,7 @@ open BebrisEnglish.xcodeproj
 3. Подключи iPhone и выбери его как устройство запуска.
 4. Нажми **⌘ + R**. При необходимости включи Developer Mode на iPhone.
 
-Бесплатная подпись Personal Team обычно действует 7 дней. Для обновления подписи используй тот же идентификатор приложения; не удаляй приложение без необходимости, чтобы не потерять локальные уроки.
+Бесплатная подпись Personal Team действует 7 дней с выдачи профиля. Начиная с iOS 0.10 над плеером показывается остаток срока из встроенного provisioning profile (`ExpirationDate`), при раскрытии — дата окончания и кнопка включения локальных напоминаний за 48, 24 и 3 часа. При обновлении подписи напоминания перепланируются при следующем запуске. Чтение профиля выполняется локально, без отправки его данных; если формат изменится или профиль отсутствует (например, в симуляторе), показывается неизвестный срок, а не выдуманные 7 дней. Индикатор не проверяет досрочный отзыв подписи и не продлевает её самостоятельно. Для обновления подписи используй тот же идентификатор приложения; не удаляй приложение без необходимости, чтобы не потерять локальные уроки.
 
 ## Облачная загрузка
 

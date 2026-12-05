@@ -913,6 +913,7 @@ struct PlayerView: View {
     private var playerScreen: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                SigningStatusView()
                 playerCard
                 automaticDownloadStatus
                 automaticDownloadSettings
