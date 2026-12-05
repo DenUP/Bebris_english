@@ -925,15 +925,11 @@ struct PlayerView: View {
         }
     }
 
-    private var showingLessonVideo: Bool {
-        videoVisible && model.localVideoURL != nil && model.ready
-    }
-
     private var playerCard: some View {
-        VStack(alignment: .leading, spacing: showingLessonVideo ? 8 : 15) {
+        VStack(alignment: .leading, spacing: 15) {
             lessonHeader
             videoControls
-            if showingLessonVideo, let url = model.localVideoURL {
+            if videoVisible, let url = model.localVideoURL, model.ready {
                 SynchronizedLessonVideo(model: model, url: url)
                     .id(url)
             }
@@ -942,29 +938,22 @@ struct PlayerView: View {
             loopControls
             loopDescription
         }
-        .padding(showingLessonVideo ? 12 : 20)
+        .padding(20)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 24))
     }
 
     @ViewBuilder
     private var lessonHeader: some View {
-        if !showingLessonVideo {
-            Text("Текущий урок").font(.subheadline).foregroundStyle(.secondary)
-        }
-        Text(model.currentTitle)
-            .font(showingLessonVideo ? .subheadline.bold() : .title2.bold())
-            .lineLimit(showingLessonVideo ? 2 : nil)
-            .accessibilityLabel(model.currentTitle)
+        Text("Текущий урок").font(.subheadline).foregroundStyle(.secondary)
+        Text(model.currentTitle).font(.title2.bold())
         if let entry = model.currentEntry {
             Text("Видео \(entry.index) из \(CourseCatalog.count)" + (entry.seconds.map { " · " + clock(Double($0)) } ?? ""))
                 .font(.subheadline).foregroundStyle(.secondary)
         }
-        if !showingLessonVideo {
-            Text("Оранжевый плейлист").foregroundStyle(.secondary)
-            Label(model.ready ? "Доступен без интернета" : "Файл ещё не добавлен",
-                  systemImage: model.ready ? "checkmark.circle.fill" : "arrow.down.circle")
-                .foregroundStyle(model.ready ? Color.green : Color.secondary)
-        }
+        Text("Оранжевый плейлист").foregroundStyle(.secondary)
+        Label(model.ready ? "Доступен без интернета" : "Файл ещё не добавлен",
+              systemImage: model.ready ? "checkmark.circle.fill" : "arrow.down.circle")
+            .foregroundStyle(model.ready ? Color.green : Color.secondary)
     }
 
     @ViewBuilder
@@ -976,9 +965,7 @@ struct PlayerView: View {
                           systemImage: videoVisible ? "headphones" : "video.fill")
                         .frame(maxWidth: .infinity)
                 }.buttonStyle(.bordered)
-                if !showingLessonVideo {
-                    Text("Видео доступно без интернета").font(.caption).foregroundStyle(.secondary)
-                }
+                Text("Видео доступно без интернета").font(.caption).foregroundStyle(.secondary)
             } else if model.videoBusy {
                 transferPanel(title: "Загрузка видео")
                 Button(wantsVideo ? "Открыть в режиме аудио" : "Показать видео после загрузки") { wantsVideo.toggle() }
@@ -1023,7 +1010,7 @@ struct PlayerView: View {
             }.accessibilityLabel("Назад на 10 секунд")
             Button { model.toggle() } label: {
                 Image(systemName: model.playing ? "pause.circle.fill" : "play.circle.fill")
-                    .font(.system(size: showingLessonVideo ? 54 : 66))
+                    .font(.system(size: 66))
             }.accessibilityLabel(model.playing ? "Пауза" : "Воспроизвести")
             Button { model.skip(10) } label: {
                 Image(systemName: "goforward.10").font(.largeTitle)
