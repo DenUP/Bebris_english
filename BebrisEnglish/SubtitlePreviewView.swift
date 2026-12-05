@@ -14,8 +14,11 @@ struct SubtitlePreview: Identifiable {
 struct SubtitlePreviewView: View {
     let preview: SubtitlePreview
     @ObservedObject var model: LessonPlayer
+    @ObservedObject var mistakes: MistakeStore
     @Environment(\.dismiss) private var dismiss
     @State private var browsingIndex: Int?
+    @State private var markNotice: String?
+    @State private var markError: String?
 
     // Follow the same published AVAudioPlayer position as the main player.
     // Never use the position of a different lesson with this subtitle track.
@@ -26,6 +29,21 @@ struct SubtitlePreviewView: View {
     private var track: SubtitleTrack? { try? preview.result.get() }
     private var anchor: SubtitleAnchor? { track?.anchor(at: playbackTime) }
     private var displayIndex: Int? { browsingIndex ?? anchor?.index }
+
+    private func mark(_ cue: SubtitleCue) {
+        guard sameLesson, model.ready else { return }
+        model.synchronizePlaybackState()
+        let item = LessonMistake(lessonID: preview.lessonID, videoID: model.currentEntry?.videoID,
+                                 lessonTitle: preview.title, playbackTime: model.position,
+                                 cue: MistakeCue(cue: cue, match: .selected))
+        do {
+            try mistakes.add(item)
+            markNotice = "Ошибка сохранена · " + mistakeClock(cue.start)
+        } catch {
+            markNotice = nil
+            markError = error.localizedDescription
+        }
+    }
 
     private func clock(_ time: Double) -> String {
         guard time.isFinite, time >= 0, time < Double(Int.max / 1000) else { return "—" }
@@ -44,6 +62,10 @@ struct SubtitlePreviewView: View {
                         Label(browsingIndex == nil ? "Автосинхронизация" : "Ручной просмотр",
                               systemImage: browsingIndex == nil ? "link" : "hand.raised")
                             .font(.caption).foregroundStyle(.secondary)
+                        if let notice = markNotice {
+                            Label(notice, systemImage: "checkmark.circle.fill")
+                                .font(.caption).foregroundStyle(.green)
+                        }
                         if !hasAudio {
                             Text("Аудио не загружено. Показано начало урока.")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -75,6 +97,10 @@ struct SubtitlePreviewView: View {
                                                 .font(.caption).foregroundStyle(.orange)
                                         }
                                         Text(cue.text).textSelection(.enabled)
+                                        Button { mark(cue) } label: {
+                                            Label("Отметить этот фрагмент", systemImage: "flag")
+                                                .font(.caption)
+                                        }.buttonStyle(.borderless).disabled(!sameLesson || !hasAudio)
                                     }
                                     .listRowBackground(i == index ? Color.orange.opacity(0.10) : Color.clear)
                                     .id(i)
@@ -119,6 +145,10 @@ struct SubtitlePreviewView: View {
                     Button("Закрыть") { dismiss() }
                 }
             }
+            .alert("Не удалось сохранить ошибку",
+                   isPresented: Binding(get: { markError != nil }, set: { if !$0 { markError = nil } })) {
+                Button("OK") { markError = nil }
+            } message: { Text(markError ?? "") }
             .onChange(of: model.selected) { lessonID in
                 if lessonID != preview.lessonID { dismiss() }
             }

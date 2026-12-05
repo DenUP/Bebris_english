@@ -855,6 +855,9 @@ struct PlayerView: View {
     @State private var wantsVideo = false
     @State private var removeVideoConfirmation = false
     @State private var subtitlePreview: SubtitlePreview?
+    @StateObject private var mistakes = MistakeStore()
+    @State private var mistakesOpen = false
+    @State private var mistakeNotice: String?
 
     private var filteredLessons: [Lesson] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -901,7 +904,7 @@ struct PlayerView: View {
     var body: some View {
         mediaImportView
         .sheet(item: $subtitlePreview) { preview in
-            SubtitlePreviewView(preview: preview, model: model)
+            SubtitlePreviewView(preview: preview, model: model, mistakes: mistakes)
         }
         .confirmationDialog("Удалить только видео? Аудио и позиция сохранятся.", isPresented: $removeVideoConfirmation, titleVisibility: .visible) {
             Button("Удалить видео", role: .destructive) { videoVisible = false; model.removeVideo() }
@@ -941,6 +944,7 @@ struct PlayerView: View {
             scrubbing = false
             videoVisible = false
             wantsVideo = false
+            mistakeNotice = nil
         }
         .onChange(of: model.localVideoURL) { url in
             if url == nil { videoVisible = false }
@@ -969,6 +973,9 @@ struct PlayerView: View {
                 }
                 .navigationDestination(isPresented: $catalogOpen) {
                     catalogView
+                }
+                .navigationDestination(isPresented: $mistakesOpen) {
+                    MistakesView(store: mistakes)
                 }
         }
     }
@@ -1001,9 +1008,48 @@ struct PlayerView: View {
             loopControls
             loopDescription
             subtitlePreviewButton
+            mistakeControls
         }
         .padding(20)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    private func markMistake() {
+        guard model.ready else { return }
+        model.synchronizePlaybackState()
+        let time = model.position
+        let videoID = model.currentEntry?.videoID
+        var cue: MistakeCue?
+        if let videoID = videoID, let track = try? SubtitleTrack.load(videoID: videoID),
+           let anchor = track.anchor(at: time) {
+            cue = MistakeCue(cue: track.cues[anchor.index], match: anchor.active ? .active : .nearest)
+        }
+        let mark = LessonMistake(lessonID: model.selected, videoID: videoID,
+                                 lessonTitle: model.currentTitle, playbackTime: time, cue: cue)
+        do {
+            try mistakes.add(mark)
+            mistakeNotice = "Ошибка сохранена · " + mistakeClock(time)
+        } catch {
+            mistakeNotice = nil
+            model.error = "Не удалось сохранить ошибку: " + error.localizedDescription
+        }
+    }
+
+    private var mistakeControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: markMistake) {
+                Label("Отметить ошибку", systemImage: "flag")
+                    .frame(maxWidth: .infinity)
+            }.buttonStyle(.bordered).disabled(!model.ready)
+            if let notice = mistakeNotice {
+                Label(notice, systemImage: "checkmark.circle.fill")
+                    .font(.caption).foregroundStyle(.green)
+            }
+            Button { mistakesOpen = true } label: {
+                Label("Мои ошибки (\(mistakes.marks.count))", systemImage: "list.bullet")
+                    .frame(maxWidth: .infinity)
+            }.buttonStyle(.bordered)
+        }
     }
 
     @ViewBuilder
