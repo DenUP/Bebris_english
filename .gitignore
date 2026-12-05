@@ -18,3 +18,7 @@ __pycache__/
 # Local build packages
 /build/
 *.ipa
+
+# Personal subtitle files: never commit third-party transcripts
+/BebrisEnglish/PrivateSubtitles/*
+!/BebrisEnglish/PrivateSubtitles/README.txt
