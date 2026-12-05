@@ -494,28 +494,59 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         } catch { self.error = error.localizedDescription }
     }
 
+    // AVAudioPlayer is the single source of truth for the on-screen and
+    // lock-screen controls. The published values are only a UI snapshot.
+    private func refreshPlaybackSnapshot() {
+        guard let p = player else { return }
+        let actualPlaying = p.isPlaying
+        let actualTime = p.currentTime
+        // AVAudioPlayer may reset currentTime when playback finishes. Keep the
+        // completed position until the user explicitly seeks or plays again.
+        if actualTime.isFinite && (actualPlaying || position < duration) {
+            let time = min(max(0, actualTime), duration)
+            if position != time { position = time }
+        }
+        if playing != actualPlaying { playing = actualPlaying }
+    }
+
+    func synchronizePlaybackState() {
+        refreshPlaybackSnapshot()
+        save()
+        publishNowPlaying()
+    }
+
     func play() {
         guard let p = player else { return }
+        refreshPlaybackSnapshot()
+        if p.isPlaying {
+            publishNowPlaying()
+            return
+        }
         do {
             try AVAudioSession.sharedInstance().setActive(true)
             if position >= duration - 0.1 { seek(0) }
             p.rate = rate
             playing = p.play()
+            refreshPlaybackSnapshot()
             if !playing { error = "Не удалось запустить воспроизведение." }
             publishNowPlaying()
         } catch { self.error = error.localizedDescription }
     }
 
     func pause() {
-        if playing, let p = player { position = p.currentTime }
+        refreshPlaybackSnapshot()
         player?.pause()
+        refreshPlaybackSnapshot()
         playing = false
         save()
         publishNowPlaying()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
-    func toggle() { playing ? pause() : play() }
+    func toggle() {
+        refreshPlaybackSnapshot()
+        playing ? pause() : play()
+    }
 
     func seek(_ seconds: Double) {
         guard let p = player, seconds.isFinite else { return }
@@ -525,10 +556,14 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         publishNowPlaying()
     }
 
-    func skip(_ delta: Double) { seek(position + delta) }
+    func skip(_ delta: Double) {
+        refreshPlaybackSnapshot()
+        seek(position + delta)
+    }
 
     func setRate(_ value: Float) {
         guard [Float(0.75), 1, 1.25, 1.5].contains(value) else { return }
+        refreshPlaybackSnapshot()
         library.rate = value
         player?.rate = value
         save()
@@ -537,10 +572,12 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     func markA() {
         guard ready else { return }
+        refreshPlaybackSnapshot()
         markerA = position
         markerB = nil
     }
     func markB() {
+        refreshPlaybackSnapshot()
         guard let a = markerA, position >= a + 0.5 else {
             error = "Точка B должна быть хотя бы на 0,5 секунды позже A."
             return
@@ -551,11 +588,17 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func clearLoop() { markerA = nil; markerB = nil }
 
     @objc private func tick() {
-        guard playing, let p = player else { return }
-        position = p.currentTime
-        if let a = markerA, let b = markerB, position >= b { seek(a) }
+        guard player != nil else { return }
+        let wasPlaying = playing
+        // Do not skip updates merely because the published flag is stale.
+        refreshPlaybackSnapshot()
+        if playing, let a = markerA, let b = markerB, position >= b { seek(a) }
         let second = Int(position)
-        if second != lastSavedSecond { lastSavedSecond = second; save() }
+        if second != lastSavedSecond {
+            lastSavedSecond = second
+            save()
+        }
+        if playing != wasPlaying { publishNowPlaying() }
     }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -576,8 +619,10 @@ final class LessonPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         if type == .began {
-            resumeAfterInterruption = playing
-            if playing, let p = player { position = p.currentTime }
+            // Preserve the last known intent if the system has already paused
+            // the audio before delivering its interruption notification.
+            resumeAfterInterruption = playing || player?.isPlaying == true
+            refreshPlaybackSnapshot()
             player?.pause()
             playing = false
             save()
@@ -778,7 +823,7 @@ struct BebrisEnglishApp: App {
         WindowGroup {
             PlayerView(model: model)
                 .preferredColorScheme(.dark)
-                .onChange(of: phase) { _ in model.save() }
+                .onChange(of: phase) { _ in model.synchronizePlaybackState() }
         }
     }
 }
@@ -794,6 +839,7 @@ private enum PersonalCloud {
 
 struct PlayerView: View {
     @ObservedObject var model: LessonPlayer
+    @Environment(\.scenePhase) private var scenePhase
     @State private var importing = false
     @State private var newLesson = ""
     @State private var search = ""
@@ -874,11 +920,24 @@ struct PlayerView: View {
     private var mediaImportView: some View {
         playerNavigation
         .tint(.orange)
-        .onAppear { draftAddress = manualBridgeAddress }
+        .onAppear {
+            draftAddress = manualBridgeAddress
+            model.synchronizePlaybackState()
+        }
+        .onChange(of: scenePhase) { phase in
+            // Locking the phone can cancel a drag without a final Slider event.
+            // Discard the temporary UI position, never seek to it on return.
+            scrubbing = false
+            if phase == .active { model.synchronizePlaybackState() }
+        }
         .task(id: model.selected + "|" + bridgeAddress + "|" + String(autoDownloadEnabled) + "|" + String(autoVideo) + "|" + String(retryNumber)) {
             model.startAutomatic(address: bridgeAddress, audio: autoDownloadEnabled, video: autoVideo)
         }
-        .onChange(of: model.selected) { _ in videoVisible = false; wantsVideo = false }
+        .onChange(of: model.selected) { _ in
+            scrubbing = false
+            videoVisible = false
+            wantsVideo = false
+        }
         .onChange(of: model.localVideoURL) { url in
             if url == nil { videoVisible = false }
             else if wantsVideo { videoVisible = true; wantsVideo = false }
@@ -960,7 +1019,10 @@ struct PlayerView: View {
     private var videoControls: some View {
         if model.currentEntry?.videoID != nil {
             if model.localVideoURL != nil, model.ready {
-                Button { videoVisible.toggle() } label: {
+                Button {
+                    model.synchronizePlaybackState()
+                    videoVisible.toggle()
+                } label: {
                     Label(videoVisible ? "Аудио" : "Видео",
                           systemImage: videoVisible ? "headphones" : "video.fill")
                         .frame(maxWidth: .infinity)
@@ -992,8 +1054,13 @@ struct PlayerView: View {
                               set: { sliderValue = $0 }),
                in: 0...max(1, model.duration),
                onEditingChanged: { editing in
-            if editing { sliderValue = model.position; scrubbing = true }
-            else { model.seek(sliderValue); scrubbing = false }
+            if editing {
+                sliderValue = model.position
+                scrubbing = true
+            } else if scrubbing {
+                model.seek(sliderValue)
+                scrubbing = false
+            }
         }).disabled(!model.ready)
         HStack {
             Text(clock(scrubbing ? sliderValue : model.position))
