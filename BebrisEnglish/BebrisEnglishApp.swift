@@ -901,7 +901,7 @@ struct PlayerView: View {
     var body: some View {
         mediaImportView
         .sheet(item: $subtitlePreview) { preview in
-            SubtitlePreviewView(preview: preview)
+            SubtitlePreviewView(preview: preview, model: model)
         }
         .confirmationDialog("Удалить только видео? Аудио и позиция сохранятся.", isPresented: $removeVideoConfirmation, titleVisibility: .visible) {
             Button("Удалить видео", role: .destructive) { videoVisible = false; model.removeVideo() }
@@ -1012,7 +1012,7 @@ struct PlayerView: View {
             Button {
                 model.synchronizePlaybackState()
                 let result = Result { try SubtitleTrack.load(videoID: videoID) }
-                subtitlePreview = SubtitlePreview(title: model.currentTitle, time: model.position,
+                subtitlePreview = SubtitlePreview(lessonID: model.selected, title: model.currentTitle, time: model.position,
                                                   hasAudio: model.ready, result: result)
             } label: {
                 Label("Субтитры", systemImage: "captions.bubble")
