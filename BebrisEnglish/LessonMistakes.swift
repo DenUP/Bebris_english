@@ -122,39 +122,80 @@ struct MistakeWordOptions {
     let suggestedEnglish: Int?
 
     private static func hasRussian(_ text: String) -> Bool {
-        text.range(of: "[А-Яа-яЁё]", options: .regularExpression) != nil
+        text.range(of: "\\p{Cyrillic}", options: .regularExpression) != nil
+    }
+
+    // Keep contiguous English fragments, including English lines in bilingual cues.
+    // Never concatenate isolated words across Russian text or invent a new time.
+    private static func englishFragments(_ cue: MistakeCue) -> [MistakeCue] {
+        guard hasRussian(cue.text) else {
+            return MistakeWordDetail.words(in: cue.text).isEmpty ? [] : [cue]
+        }
+        return cue.text.components(separatedBy: .newlines).flatMap { line -> [MistakeCue] in
+            let mixed = hasRussian(line)
+            let runs = line.replacingOccurrences(of: "\\p{Cyrillic}+", with: "\n", options: .regularExpression)
+                .components(separatedBy: .newlines)
+            return runs.compactMap { run in
+                let text = run.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",:;–—-")))
+                let words = MistakeWordDetail.words(in: text)
+                guard words.count >= (mixed ? 2 : 1) else { return nil }
+                return MistakeCue(start: cue.start, end: cue.end, text: text, match: cue.match)
+            }
+        }
     }
 
     init(mark: LessonMistake, track: SubtitleTrack?) {
-        let reference = mark.cue?.start ?? mark.playbackTime
-        var nearby = (track?.cues ?? []).filter { $0.end >= reference - 45 && $0.start <= reference + 75 }.map {
+        // A manually selected subtitle is intentional. Automatic bookmarks always
+        // use the actual playback time, never the start of a distant nearest cue.
+        let reference = mark.cue?.match == .selected ? (mark.cue?.start ?? mark.playbackTime) : mark.playbackTime
+        let nearby = (track?.cues ?? []).filter { $0.end >= reference - 45 && $0.start <= reference + 75 }.map {
             MistakeCue(start: $0.start, end: $0.end, text: $0.text, match: .selected)
         }
-        // Old snapshots and previously refined choices remain selectable even if SRT changes.
-        for cue in [mark.cue, mark.wordDetail?.russian, mark.wordDetail?.english].compactMap({ $0 }) {
-            if !nearby.contains(where: { Self.same($0, cue) }) { nearby.append(cue) }
+        var raw = nearby
+        if let cue = mark.cue, cue.match != .nearest || (cue.end >= reference - 45 && cue.start <= reference + 75),
+           !raw.contains(where: { Self.same($0, cue) }) { raw.append(cue) }
+        let ru = raw.filter { Self.hasRussian($0.text) }
+        var en = [MistakeCue]()
+        for cue in raw.flatMap({ Self.englishFragments($0) }) {
+            if !en.contains(where: { Self.same($0, cue) }) { en.append(cue) }
         }
-        nearby.sort { $0.start == $1.start ? $0.end < $1.end : $0.start < $1.start }
-        let ru = nearby.filter { Self.hasRussian($0.text) }
-        let en = nearby.filter { !MistakeWordDetail.words(in: $0.text).isEmpty }
+        // Preserve already-saved details exactly, including legacy mixed snapshots.
+        if let saved = mark.wordDetail?.english, !en.contains(where: { Self.same($0, saved) }) { en.append(saved) }
+        en.sort {
+            if $0.start != $1.start { return $0.start < $1.start }
+            if $0.end != $1.end { return $0.end < $1.end }
+            return $0.text < $1.text
+        }
         russian = ru
         english = en
         func exact(_ cue: MistakeCue?, in items: [MistakeCue]) -> Int? {
             guard let cue = cue else { return nil }
             return items.firstIndex { Self.same($0, cue) }
         }
-        let originalEnglish = exact(mark.cue, in: en)
-        let currentEnglish = originalEnglish.flatMap { !Self.hasRussian(en[$0].text) ? $0 : nil }
-        // A complete-looking English cue after the prompt outranks isolated words.
-        // This is only a suggestion; the user can choose another nearby cue.
-        let after = en.indices.filter { en[$0].start >= reference && !Self.hasRussian(en[$0].text) }
-        let answer = exact(mark.wordDetail?.english, in: en) ?? currentEnglish ??
-            after.first { MistakeWordDetail.words(in: en[$0].text).count >= 2 } ?? after.first ??
-            en.indices.min { abs(en[$0].start - reference) < abs(en[$1].start - reference) }
-        suggestedEnglish = answer
-        let before = answer.map { en[$0].start } ?? reference
-        suggestedRussian = exact(mark.wordDetail?.russian, in: ru) ?? exact(mark.cue, in: ru) ??
-            ru.indices.last { ru[$0].start <= min(reference, before) }
+        let active = en.indices.filter { en[$0].start <= reference && reference < en[$0].end }
+        let chosen = mark.cue.flatMap { cue -> Int? in
+            guard cue.match == .selected else { return nil }
+            return exact(cue, in: en)
+        }
+        // No automatic jump to future answers. If the time is a gap or multiple
+        // different fragments overlap, require a manual choice instead of guessing.
+        let uniqueActive = Set(active.map { en[$0].text }).count == 1 ? active.last : nil
+        suggestedEnglish = exact(mark.wordDetail?.english, in: en) ?? chosen ?? uniqueActive
+        suggestedRussian = exact(mark.wordDetail?.russian, in: ru)
+    }
+
+    // Manual choices are ordered by interval distance, with past before future
+    // on a tie. This is not an automatic selection.
+    func nearestIndices(to time: Double) -> [Int] {
+        func distance(_ cue: MistakeCue) -> Double {
+            if time < cue.start { return cue.start - time }
+            return max(0, time - cue.end)
+        }
+        return english.indices.sorted { a, b in
+            let x = distance(english[a]), y = distance(english[b])
+            if x != y { return x < y }
+            return a < b
+        }
     }
 
     private static func same(_ a: MistakeCue, _ b: MistakeCue) -> Bool {

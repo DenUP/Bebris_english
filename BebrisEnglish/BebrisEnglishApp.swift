@@ -1017,7 +1017,19 @@ struct PlayerView: View {
     }
 
     private func markMistake() {
-        guard model.ready, wordReview == nil else { return }
+        // Second tap cancels only the currently open bookmark, even if playback
+        // has moved or the media became unavailable. Older saved mistakes stay.
+        if let review = wordReview {
+            do {
+                try mistakes.remove(review.mark.id)
+                wordReview = nil
+                mistakeNotice = nil
+            } catch {
+                model.error = "Не удалось отменить ошибку: " + error.localizedDescription
+            }
+            return
+        }
+        guard model.ready else { return }
         model.synchronizePlaybackState()
         let time = model.position
         let videoID = model.currentEntry?.videoID
@@ -1041,9 +1053,10 @@ struct PlayerView: View {
     private var mistakeControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button(action: markMistake) {
-                Label("Отметить ошибку", systemImage: "flag")
+                Label(wordReview == nil ? "Отметить ошибку" : "Отменить ошибку",
+                      systemImage: wordReview == nil ? "flag" : "xmark")
                     .frame(maxWidth: .infinity)
-            }.buttonStyle(.bordered).disabled(!model.ready || wordReview != nil)
+            }.buttonStyle(.bordered).disabled(!model.ready && wordReview == nil)
             if let review = wordReview {
                 MistakeWordEditor(review: review, store: mistakes) { saved in
                     if saved { mistakeNotice = "Ошибка сохранена · " + mistakeClock(review.mark.playbackTime) }
@@ -1056,7 +1069,7 @@ struct PlayerView: View {
                 Label(notice, systemImage: "checkmark.circle.fill")
                     .font(.caption).foregroundStyle(.green)
             }
-            Button { mistakesOpen = true } label: {
+            Button { wordReview = nil; mistakesOpen = true } label: {
                 Label("Мои ошибки (\(mistakes.marks.count))", systemImage: "list.bullet")
                     .frame(maxWidth: .infinity)
             }.buttonStyle(.bordered)

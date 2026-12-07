@@ -18,12 +18,10 @@ struct MistakeWordTests {
         check(try archive.read() == [mark], "legacy decode")
         let track = try SubtitleTrack(srt: "1\n00:15:02,580 --> 00:15:04,560\nЭто выглядит странным.\n\n2\n00:15:18,100 --> 00:15:19,480\nStrange.\n\n3\n00:15:20,860 --> 00:15:23,120\nIt looks strange.")
         let options = MistakeWordOptions(mark: mark, track: track)
-        let en = options.english[options.suggestedEnglish!]
-        let ru = options.russian[options.suggestedRussian!]
-        check(en.text == "It looks strange.", "prefer complete answer")
-        check(ru.text == prompt.text, "prompt snapshot")
+        check(options.suggestedEnglish == nil, "no automatic future answer")
+        let en = options.english.first { $0.text == "It looks strange." }!
         check(en.start == 920.86, "separate answer time")
-        let detail = MistakeWordDetail(russian: ru, english: en, selectedIndices: [1])
+        let detail = MistakeWordDetail(russian: prompt, english: en, selectedIndices: [1])
         check(detail.valid && detail.selectedWords == ["looks"], "select a word")
         check(MistakeWordDetail.words(in: "Don't re-check it; don't.") == ["Don't", "re-check", "it", "don't"], "tokenization")
         check(!MistakeWordDetail(russian: nil, english: en, selectedIndices: []).valid, "empty selection")
@@ -35,8 +33,38 @@ struct MistakeWordTests {
         check(try archive.read() == refined, "persistent word detail")
         let restored = MistakeWordOptions(mark: refined[0], track: nil)
         check(restored.english[restored.suggestedEnglish!].text == en.text, "reopen without SRT")
-        let noCue = LessonMistake(lessonID: "p:11", videoID: nil, lessonTitle: "Other", playbackTime: 0, cue: nil)
-        check(MistakeWordOptions(mark: noCue, track: nil).english.isEmpty, "missing subtitles")
+        func bookmark(_ time: Double, cue: MistakeCue? = nil) -> LessonMistake {
+            LessonMistake(lessonID: "test", videoID: nil, lessonTitle: "Test", playbackTime: time, cue: cue)
+        }
+        check(MistakeWordOptions(mark: bookmark(0), track: nil).english.isEmpty, "missing subtitles")
+        // Synthetic regression reproduces the reported 37-second jump, not the actual 5.2 SRT.
+        let regression = try SubtitleTrack(srt: "00:18:32,000 --> 00:18:35,000\nMy boss always says it.\n\n00:18:35,000 --> 00:18:38,000\nОн живёт там.\nHe lives there.\n\n00:19:12,000 --> 00:19:14,000\nFeel it.")
+        func selected(_ time: Double, _ cue: MistakeCue? = nil) -> MistakeCue? {
+            let o = MistakeWordOptions(mark: bookmark(time, cue: cue), track: regression)
+            return o.suggestedEnglish.map { o.english[$0] }
+        }
+        check(selected(1115)?.text == "He lives there.", "18:35 current bilingual cue")
+        check(selected(1115)?.start == 1115 && selected(1115)?.end == 1118, "original interval retained")
+        check(selected(1114.999)?.text == "My boss always says it.", "previous cue before boundary")
+        check(selected(1118) == nil, "half-open end and gap")
+        check(selected(1120) == nil, "no arbitrary distant future")
+        check(selected(1152)?.text == "Feel it.", "future cue only at its own time")
+        let far = MistakeCue(start: 1152, end: 1154, text: "Feel it.", match: .nearest)
+        check(selected(1120, far) == nil, "nearest cue start must not replace playback time")
+        let explicit = MistakeCue(start: 1152, end: 1154, text: "Feel it.", match: .selected)
+        check(selected(1120, explicit)?.text == "Feel it.", "manual cue selection retained")
+        let near = MistakeWordOptions(mark: bookmark(1120), track: regression)
+        check(near.english[near.nearestIndices(to: 1120)[0]].text == "He lives there.", "manual choices by interval distance")
+        let mixed = try SubtitleTrack(srt: "00:00:01,000 --> 00:00:03,000\nОн живёт там — He lives there.\n\n00:00:04,000 --> 00:00:05,000\nThe предложение offer.\n\n00:00:06,000 --> 00:00:08,000\nI know.\nYou know.")
+        let mixedOptions = MistakeWordOptions(mark: bookmark(2), track: mixed)
+        check(mixedOptions.suggestedEnglish.map { mixedOptions.english[$0].text } == "He lives there.", "inline English run")
+        check(MistakeWordOptions(mark: bookmark(4.5), track: mixed).suggestedEnglish == nil, "no invented sentence from isolated words")
+        let overlap = try SubtitleTrack(srt: "00:00:01,000 --> 00:00:05,000\nI know.\n\n00:00:02,000 --> 00:00:04,000\nYou know.")
+        check(MistakeWordOptions(mark: bookmark(3), track: overlap).suggestedEnglish == nil, "ambiguous overlapping cues")
+        let draft = bookmark(1115)
+        _ = try archive.append(draft)
+        check(try archive.remove(id: draft.id) == refined, "cancel removes only the pending mark")
+        check(try archive.read() == refined, "cancel leaves previous records intact")
         do { _ = try archive.refine(id: UUID(), detail: detail); preconditionFailure("missing mark") }
         catch MistakeArchive.ArchiveError.invalid { count += 1 }
         let before = try Data(contentsOf: archive.url)
@@ -48,12 +76,22 @@ struct MistakeWordTests {
         do { _ = try archive.refine(id: mark.id, detail: detail); preconditionFailure("overwrote corrupt file") }
         catch is DecodingError { count += 1 }
         check(try Data(contentsOf: archive.url) == corrupt, "corrupt file unchanged")
-        if CommandLine.arguments.count > 1 {
-            let real = try SubtitleTrack(srt: String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8))
-            let actual = MistakeWordOptions(mark: mark, track: real)
-            check(actual.russian[actual.suggestedRussian!].text == prompt.text, "real prompt")
-            check(actual.english[actual.suggestedEnglish!].text == "It looks strange.", "real answer")
-        }
         print("MistakeWordTests: \(count) checks passed")
+        for path in CommandLine.arguments.dropFirst() {
+            let real = try SubtitleTrack(srt: String(contentsOfFile: path, encoding: .utf8))
+            var probes = 0, matched = 0
+            for cue in real.cues {
+                for time in [cue.start, (cue.start + cue.end) / 2, cue.end] {
+                    let o = MistakeWordOptions(mark: bookmark(time), track: real)
+                    if let i = o.suggestedEnglish {
+                        let item = o.english[i]
+                        precondition(item.start <= time && time < item.end, "out-of-interval automatic choice")
+                        matched += 1
+                    }
+                    probes += 1
+                }
+            }
+            print("\(URL(fileURLWithPath: path).lastPathComponent): \(real.cues.count) cues; \(probes) probes; \(matched) in-interval choices; \(probes - matched) no automatic choice")
+        }
     }
 }

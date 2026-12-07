@@ -142,28 +142,11 @@ struct MistakeReview: Identifiable {
         text.range(of: "\\p{Cyrillic}", options: .regularExpression) != nil
     }
 
-    // Prefer actual English-only SRT fragments. Retain the saved English snapshot
-    // of an old refined entry, even if it originally contained mixed-language text.
-    var englishChoices: [MistakeCue] {
-        options.english.filter { cue in
-            !Self.containsCyrillic(cue.text) ||
-                mark.wordDetail.map { Self.same(cue, $0.english) } == true
-        }
-    }
-
-    var initialEnglishIndex: Int? {
-        let choices = englishChoices
-        if let saved = mark.wordDetail?.english,
-           let index = choices.firstIndex(where: { Self.same($0, saved) }) { return index }
-        if let index = options.suggestedEnglish, options.english.indices.contains(index),
-           let match = choices.firstIndex(where: { Self.same($0, options.english[index]) }) { return match }
-        return choices.indices.min {
-            abs(choices[$0].start - mark.playbackTime) < abs(choices[$1].start - mark.playbackTime)
-        }
-    }
-
-    private static func same(_ a: MistakeCue, _ b: MistakeCue) -> Bool {
-        a.start == b.start && a.end == b.end && a.text == b.text
+    var englishChoices: [MistakeCue] { options.english }
+    var initialEnglishIndex: Int? { options.suggestedEnglish }
+    var orderedIndices: [Int] {
+        let reference = mark.cue?.match == .selected ? (mark.cue?.start ?? mark.playbackTime) : mark.playbackTime
+        return options.nearestIndices(to: reference)
     }
 
     static func englishText(_ cue: MistakeCue) -> String {
@@ -220,6 +203,8 @@ struct MistakeWordEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Text("Отметка: " + shortTime(review.mark.playbackTime))
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             if let english = english {
                 Text(MistakeReview.englishText(english)).font(.headline).textSelection(.enabled)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], alignment: .leading, spacing: 8) {
@@ -242,10 +227,32 @@ struct MistakeWordEditor: View {
                             .accessibilityAddTraits(selected.contains(i) ? .isSelected : [])
                     }
                 }
-                Text("Ответ: " + shortTime(english.start))
+                Text("Фрагмент: " + shortTime(english.start) + " – " + shortTime(english.end))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            } else {
+                Text(review.englishChoices.isEmpty
+                     ? "Английские субтитры не найдены. Можно сохранить отметку времени."
+                     : "На этой секунде нет однозначной английской фразы. Выбери нужный фрагмент.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                // Nearby suggestions are explicit choices, not automatic matches.
+                ForEach(Array(review.orderedIndices.prefix(3)), id: \.self) { i in
+                    let candidate = review.englishChoices[i]
+                    Button {
+                        englishIndex = i
+                        selected.removeAll()
+                    } label: {
+                        HStack(alignment: .top) {
+                            Text(MistakeReview.englishText(candidate))
+                                .multilineTextAlignment(.leading)
+                            Spacer()
+                            Text(shortTime(candidate.start)).font(.caption.monospacedDigit())
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.buttonStyle(.bordered)
+                }
+            }
+            if !review.englishChoices.isEmpty {
                 Menu {
-                    ForEach(review.englishChoices.indices, id: \.self) { i in
+                    ForEach(review.orderedIndices, id: \.self) { i in
                         Button(shortTime(review.englishChoices[i].start) + " · " + MistakeReview.englishText(review.englishChoices[i])) {
                             if englishIndex != i {
                                 englishIndex = i
@@ -253,11 +260,8 @@ struct MistakeWordEditor: View {
                             }
                         }
                     }
-                } label: { Label("Другое предложение", systemImage: "chevron.up.chevron.down") }
+                } label: { Label(english == nil ? "Все ближайшие предложения" : "Другое предложение", systemImage: "chevron.up.chevron.down") }
                 .font(.caption)
-            } else {
-                Text("Английский фрагмент не найден. Время ошибки сохранено.")
-                    .font(.subheadline).foregroundStyle(.secondary)
             }
             Button(action: save) {
                 Text("Сохранить").frame(maxWidth: .infinity, minHeight: 36)
