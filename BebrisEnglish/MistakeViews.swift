@@ -81,8 +81,7 @@ struct MistakesView: View {
                     if let detail = mark.wordDetail {
                         Text("Ошибка: " + detail.selectedWords.joined(separator: ", "))
                             .font(.headline).foregroundStyle(.orange)
-                        if let russian = detail.russian { Text(russian.text) }
-                        Text(detail.english.text).textSelection(.enabled)
+                        Text(MistakeReview.englishText(detail.english)).textSelection(.enabled)
                         Text("Ответ: " + mistakeClock(detail.english.start))
                             .font(.caption).foregroundStyle(.secondary)
                     } else if let cue = mark.cue {
@@ -138,37 +137,72 @@ struct MistakeReview: Identifiable {
         let source = track ?? mark.videoID.flatMap { try? SubtitleTrack.load(videoID: $0) }
         options = MistakeWordOptions(mark: mark, track: source)
     }
+
+    private static func containsCyrillic(_ text: String) -> Bool {
+        text.range(of: "\\p{Cyrillic}", options: .regularExpression) != nil
+    }
+
+    // Prefer actual English-only SRT fragments. Retain the saved English snapshot
+    // of an old refined entry, even if it originally contained mixed-language text.
+    var englishChoices: [MistakeCue] {
+        options.english.filter { cue in
+            !Self.containsCyrillic(cue.text) ||
+                mark.wordDetail.map { Self.same(cue, $0.english) } == true
+        }
+    }
+
+    var initialEnglishIndex: Int? {
+        let choices = englishChoices
+        if let saved = mark.wordDetail?.english,
+           let index = choices.firstIndex(where: { Self.same($0, saved) }) { return index }
+        if let index = options.suggestedEnglish, options.english.indices.contains(index),
+           let match = choices.firstIndex(where: { Self.same($0, options.english[index]) }) { return match }
+        return choices.indices.min {
+            abs(choices[$0].start - mark.playbackTime) < abs(choices[$1].start - mark.playbackTime)
+        }
+    }
+
+    private static func same(_ a: MistakeCue, _ b: MistakeCue) -> Bool {
+        a.start == b.start && a.end == b.end && a.text == b.text
+    }
+
+    static func englishText(_ cue: MistakeCue) -> String {
+        // Only for old mixed-language snapshots; never change the stored text or
+        // token indices. New choices are complete, English-only SRT fragments.
+        containsCyrillic(cue.text) ? MistakeWordDetail.words(in: cue.text).joined(separator: " ") : cue.text
+    }
 }
 
+// Reusable English-only controls. The main player embeds them directly below
+// the flag button; existing history/subtitle entry points may use a sheet.
 @MainActor
-struct MistakeWordReviewView: View {
+struct MistakeWordEditor: View {
     let review: MistakeReview
     @ObservedObject var store: MistakeStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var russianIndex: Int?
+    let onFinish: (Bool) -> Void
     @State private var englishIndex: Int?
     @State private var selected: Set<Int>
     @State private var error: String?
 
-    init(review: MistakeReview, store: MistakeStore) {
+    init(review: MistakeReview, store: MistakeStore, onFinish: @escaping (Bool) -> Void) {
         self.review = review
         self.store = store
-        _russianIndex = State(initialValue: review.mark.wordDetail != nil && review.mark.wordDetail?.russian == nil
-                              ? nil : review.options.suggestedRussian)
-        _englishIndex = State(initialValue: review.options.suggestedEnglish)
+        self.onFinish = onFinish
+        _englishIndex = State(initialValue: review.initialEnglishIndex)
         _selected = State(initialValue: Set(review.mark.wordDetail?.selectedIndices ?? []))
     }
 
-    private var russian: MistakeCue? {
-        russianIndex.flatMap { review.options.russian.indices.contains($0) ? review.options.russian[$0] : nil }
-    }
     private var english: MistakeCue? {
-        englishIndex.flatMap { review.options.english.indices.contains($0) ? review.options.english[$0] : nil }
+        let choices = review.englishChoices
+        return englishIndex.flatMap { choices.indices.contains($0) ? choices[$0] : nil }
     }
     private var words: [String] { english.map { MistakeWordDetail.words(in: $0.text) } ?? [] }
     private var detail: MistakeWordDetail? {
         guard let english = english else { return nil }
-        let value = MistakeWordDetail(russian: russian, english: english, selectedIndices: selected.sorted())
+        // Keep any previously saved Russian context, but do not display or
+        // auto-pair Russian text for new selections.
+        let value = MistakeWordDetail(russian: review.mark.wordDetail?.russian,
+                                      english: english, selectedIndices: selected.sorted())
         return value.valid ? value : nil
     }
 
@@ -180,81 +214,77 @@ struct MistakeWordReviewView: View {
         guard let detail = detail else { return }
         do {
             try store.refine(review.mark.id, detail: detail)
-            dismiss()
+            onFinish(true)
         } catch { self.error = error.localizedDescription }
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(review.mark.lessonTitle).font(.subheadline).foregroundStyle(.secondary)
-                    Text("Отметка: " + shortTime(review.mark.playbackTime))
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    Text(russian?.text ?? "Русская фраза не выбрана")
-                        .font(.title3.weight(.semibold))
-                    if !review.options.russian.isEmpty {
-                        Menu {
-                            Button("Без русской фразы") { russianIndex = nil }
-                            ForEach(review.options.russian.indices, id: \.self) { i in
-                                Button(shortTime(review.options.russian[i].start) + " · " + review.options.russian[i].text) {
-                                    russianIndex = i
+        VStack(alignment: .leading, spacing: 12) {
+            if let english = english {
+                Text(MistakeReview.englishText(english)).font(.headline).textSelection(.enabled)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], alignment: .leading, spacing: 8) {
+                    ForEach(words.indices, id: \.self) { i in
+                        Button {
+                            if selected.contains(i) { selected.remove(i) } else { selected.insert(i) }
+                        } label: {
+                            Text(words[i])
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(selected.contains(i) ? Color.orange : Color.primary)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .padding(.horizontal, 4)
+                                .background(selected.contains(i) ? Color.orange.opacity(0.18) : Color.secondary.opacity(0.12),
+                                            in: RoundedRectangle(cornerRadius: 9))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 9)
+                                        .strokeBorder(selected.contains(i) ? Color.orange : Color.clear, lineWidth: 1)
                                 }
-                            }
-                        } label: { Label("Другая русская фраза", systemImage: "chevron.up.chevron.down") }
-                        .font(.caption)
+                        }.buttonStyle(.plain)
+                            .accessibilityAddTraits(selected.contains(i) ? .isSelected : [])
                     }
-                    Divider()
-                    if let english = english {
-                        Text("В каком слове ты ошибся?").font(.subheadline)
-                        Text(english.text).font(.headline).textSelection(.enabled)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], alignment: .leading, spacing: 8) {
-                            ForEach(words.indices, id: \.self) { i in
-                                Button {
-                                    if selected.contains(i) { selected.remove(i) } else { selected.insert(i) }
-                                } label: {
-                                    Text(words[i])
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(selected.contains(i) ? Color.orange : Color.primary)
-                                        .frame(maxWidth: .infinity, minHeight: 44)
-                                        .padding(.horizontal, 4)
-                                        .background(selected.contains(i) ? Color.orange.opacity(0.18) : Color.secondary.opacity(0.12),
-                                                    in: RoundedRectangle(cornerRadius: 9))
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 9)
-                                                .strokeBorder(selected.contains(i) ? Color.orange : Color.clear, lineWidth: 1)
-                                        }
-                                }.buttonStyle(.plain)
-                                    .accessibilityAddTraits(selected.contains(i) ? .isSelected : [])
+                }
+                Text("Ответ: " + shortTime(english.start))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Menu {
+                    ForEach(review.englishChoices.indices, id: \.self) { i in
+                        Button(shortTime(review.englishChoices[i].start) + " · " + MistakeReview.englishText(review.englishChoices[i])) {
+                            if englishIndex != i {
+                                englishIndex = i
+                                selected.removeAll()
                             }
                         }
-                        Text("Время ответа: " + shortTime(english.start))
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    } else {
-                        Text("Английский фрагмент не найден. Отметка времени уже сохранена.")
-                            .foregroundStyle(.secondary)
                     }
-                    if !review.options.english.isEmpty {
-                        Menu {
-                            ForEach(review.options.english.indices, id: \.self) { i in
-                                Button(shortTime(review.options.english[i].start) + " · " + review.options.english[i].text) {
-                                    if englishIndex != i {
-                                        englishIndex = i
-                                        selected.removeAll()
-                                    }
-                                }
-                            }
-                        } label: { Label("Другой английский фрагмент", systemImage: "chevron.up.chevron.down") }
-                        .font(.caption)
-                    }
-                    Text("Фрагменты подобраны по времени. Проверь, что это нужное предложение: автоматические субтитры могут ошибаться.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button(action: save) {
-                        Text("Сохранить и продолжить").frame(maxWidth: .infinity, minHeight: 44)
-                    }.buttonStyle(.borderedProminent).disabled(detail == nil)
-                    Button("Разобрать позже") { dismiss() }
-                        .frame(maxWidth: .infinity)
-                }.padding(20)
+                } label: { Label("Другое предложение", systemImage: "chevron.up.chevron.down") }
+                .font(.caption)
+            } else {
+                Text("Английский фрагмент не найден. Время ошибки сохранено.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Button(action: save) {
+                Text("Сохранить").frame(maxWidth: .infinity, minHeight: 36)
+            }.buttonStyle(.borderedProminent).disabled(detail == nil)
+            Button("Разобрать позже") { onFinish(false) }
+                .font(.subheadline).frame(maxWidth: .infinity)
+                .buttonStyle(.plain).foregroundStyle(.orange)
+        }
+        .tint(.orange)
+        .alert("Не удалось сохранить слова", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") { error = nil }
+        } message: { Text(error ?? "") }
+    }
+}
+
+@MainActor
+struct MistakeWordReviewView: View {
+    let review: MistakeReview
+    @ObservedObject var store: MistakeStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                MistakeWordEditor(review: review, store: store) { _ in dismiss() }
+                    .id(review.id)
+                    .padding(20)
             }
             .navigationTitle("Работа над ошибками")
             .navigationBarTitleDisplayMode(.inline)
@@ -263,9 +293,6 @@ struct MistakeWordReviewView: View {
                     Button("Закрыть") { dismiss() }
                 }
             }
-            .alert("Не удалось сохранить слова", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-                Button("OK") { error = nil }
-            } message: { Text(error ?? "") }
         }.tint(.orange)
     }
 }

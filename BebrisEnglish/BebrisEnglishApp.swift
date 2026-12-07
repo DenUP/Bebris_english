@@ -907,9 +907,6 @@ struct PlayerView: View {
         .sheet(item: $subtitlePreview) { preview in
             SubtitlePreviewView(preview: preview, model: model, mistakes: mistakes)
         }
-        .sheet(item: $wordReview) { review in
-            MistakeWordReviewView(review: review, store: mistakes)
-        }
         .confirmationDialog("Удалить только видео? Аудио и позиция сохранятся.", isPresented: $removeVideoConfirmation, titleVisibility: .visible) {
             Button("Удалить видео", role: .destructive) { videoVisible = false; model.removeVideo() }
             Button("Отмена", role: .cancel) {}
@@ -949,6 +946,7 @@ struct PlayerView: View {
             videoVisible = false
             wantsVideo = false
             mistakeNotice = nil
+            wordReview = nil
         }
         .onChange(of: model.localVideoURL) { url in
             if url == nil { videoVisible = false }
@@ -1019,7 +1017,7 @@ struct PlayerView: View {
     }
 
     private func markMistake() {
-        guard model.ready else { return }
+        guard model.ready, wordReview == nil else { return }
         model.synchronizePlaybackState()
         let time = model.position
         let videoID = model.currentEntry?.videoID
@@ -1045,8 +1043,16 @@ struct PlayerView: View {
             Button(action: markMistake) {
                 Label("Отметить ошибку", systemImage: "flag")
                     .frame(maxWidth: .infinity)
-            }.buttonStyle(.bordered).disabled(!model.ready)
-            if let notice = mistakeNotice {
+            }.buttonStyle(.bordered).disabled(!model.ready || wordReview != nil)
+            if let review = wordReview {
+                MistakeWordEditor(review: review, store: mistakes) { saved in
+                    if saved { mistakeNotice = "Ошибка сохранена · " + mistakeClock(review.mark.playbackTime) }
+                    wordReview = nil
+                }
+                .id(review.id)
+                .padding(12)
+                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            } else if let notice = mistakeNotice {
                 Label(notice, systemImage: "checkmark.circle.fill")
                     .font(.caption).foregroundStyle(.green)
             }
