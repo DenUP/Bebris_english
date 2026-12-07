@@ -858,6 +858,7 @@ struct PlayerView: View {
     @StateObject private var mistakes = MistakeStore()
     @State private var mistakesOpen = false
     @State private var mistakeNotice: String?
+    @State private var wordReview: MistakeReview?
 
     private var filteredLessons: [Lesson] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -905,6 +906,9 @@ struct PlayerView: View {
         mediaImportView
         .sheet(item: $subtitlePreview) { preview in
             SubtitlePreviewView(preview: preview, model: model, mistakes: mistakes)
+        }
+        .sheet(item: $wordReview) { review in
+            MistakeWordReviewView(review: review, store: mistakes)
         }
         .confirmationDialog("Удалить только видео? Аудио и позиция сохранятся.", isPresented: $removeVideoConfirmation, titleVisibility: .visible) {
             Button("Удалить видео", role: .destructive) { videoVisible = false; model.removeVideo() }
@@ -1019,9 +1023,9 @@ struct PlayerView: View {
         model.synchronizePlaybackState()
         let time = model.position
         let videoID = model.currentEntry?.videoID
+        let track = videoID.flatMap { try? SubtitleTrack.load(videoID: $0) }
         var cue: MistakeCue?
-        if let videoID = videoID, let track = try? SubtitleTrack.load(videoID: videoID),
-           let anchor = track.anchor(at: time) {
+        if let track = track, let anchor = track.anchor(at: time) {
             cue = MistakeCue(cue: track.cues[anchor.index], match: anchor.active ? .active : .nearest)
         }
         let mark = LessonMistake(lessonID: model.selected, videoID: videoID,
@@ -1029,6 +1033,7 @@ struct PlayerView: View {
         do {
             try mistakes.add(mark)
             mistakeNotice = "Ошибка сохранена · " + mistakeClock(time)
+            wordReview = MistakeReview(mark: mark, track: track)
         } catch {
             mistakeNotice = nil
             model.error = "Не удалось сохранить ошибку: " + error.localizedDescription

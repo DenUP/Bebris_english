@@ -19,6 +19,7 @@ struct SubtitlePreviewView: View {
     @State private var browsingIndex: Int?
     @State private var markNotice: String?
     @State private var markError: String?
+    @State private var wordReview: MistakeReview?
 
     // Follow the same published AVAudioPlayer position as the main player.
     // Never use the position of a different lesson with this subtitle track.
@@ -39,6 +40,7 @@ struct SubtitlePreviewView: View {
         do {
             try mistakes.add(item)
             markNotice = "Ошибка сохранена · " + mistakeClock(cue.start)
+            wordReview = MistakeReview(mark: item, track: track)
         } catch {
             markNotice = nil
             markError = error.localizedDescription
@@ -144,6 +146,9 @@ struct SubtitlePreviewView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Закрыть") { dismiss() }
                 }
+            }
+            .sheet(item: $wordReview) { review in
+                MistakeWordReviewView(review: review, store: mistakes)
             }
             .alert("Не удалось сохранить ошибку",
                    isPresented: Binding(get: { markError != nil }, set: { if !$0 { markError = nil } })) {
