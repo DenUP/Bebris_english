@@ -34,6 +34,26 @@ struct SubtitleTrack {
         return try SubtitleTrack(srt: String(contentsOf: url, encoding: .utf8))
     }
 
+    // Optional local exercise windows are NOT speech subtitles. The normal
+    // subtitle preview continues to use load(videoID:), never these windows.
+    static func loadPractice(videoID: String, bundle: Bundle = .main) -> SubtitleTrack? {
+        guard videoID.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil,
+              let url = bundle.url(forResource: videoID + ".practice", withExtension: "srt", subdirectory: "PrivateSubtitles"),
+              let source = try? String(contentsOf: url, encoding: .utf8),
+              let track = try? SubtitleTrack(srt: source),
+              track.skippedBlocks == 0 else { return nil }
+        return track
+    }
+
+    func activePracticeCue(at time: Double) -> SubtitleCue? {
+        guard time.isFinite, time >= 0, skippedBlocks == 0 else { return nil }
+        let active = cues.filter { $0.start <= time && time < $0.end }
+        guard active.count == 1, let cue = active.first,
+              cue.text.range(of: "[A-Za-z]", options: .regularExpression) != nil,
+              cue.text.range(of: "\\p{Cyrillic}", options: .regularExpression) == nil else { return nil }
+        return cue
+    }
+
     init(srt: String) throws {
         var source = srt.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")

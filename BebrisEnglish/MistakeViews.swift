@@ -82,7 +82,7 @@ struct MistakesView: View {
                         Text("Ошибка: " + detail.selectedWords.joined(separator: ", "))
                             .font(.headline).foregroundStyle(.orange)
                         Text(MistakeReview.englishText(detail.english)).textSelection(.enabled)
-                        Text("Ответ: " + mistakeClock(detail.english.start))
+                        Text("Фрагмент: " + mistakeClock(detail.english.start))
                             .font(.caption).foregroundStyle(.secondary)
                     } else if let cue = mark.cue {
                         Text(cue.matchDescription + " · " + mistakeClock(cue.start) + " – " + mistakeClock(cue.end))
@@ -131,15 +131,22 @@ struct MistakeReview: Identifiable {
     var id: UUID { mark.id }
     let mark: LessonMistake
     let options: MistakeWordOptions
+    let practice: SubtitleTrack?
 
     init(mark: LessonMistake, track: SubtitleTrack? = nil) {
         self.mark = mark
         let source = track ?? mark.videoID.flatMap { try? SubtitleTrack.load(videoID: $0) }
-        options = MistakeWordOptions(mark: mark, track: source)
+        let localPractice = mark.videoID.flatMap { SubtitleTrack.loadPractice(videoID: $0) }
+        practice = localPractice
+        options = MistakeWordOptions(mark: mark, track: source, practice: localPractice)
     }
 
     private static func containsCyrillic(_ text: String) -> Bool {
         text.range(of: "\\p{Cyrillic}", options: .regularExpression) != nil
+    }
+
+    func isPractice(_ cue: MistakeCue) -> Bool {
+        practice?.cues.contains { $0.start == cue.start && $0.end == cue.end && $0.text == cue.text } == true
     }
 
     var englishChoices: [MistakeCue] { options.english }
@@ -227,7 +234,7 @@ struct MistakeWordEditor: View {
                             .accessibilityAddTraits(selected.contains(i) ? .isSelected : [])
                     }
                 }
-                Text("Фрагмент: " + shortTime(english.start) + " – " + shortTime(english.end))
+                Text((review.isPractice(english) ? "Учебный интервал: " : "Фрагмент: ") + shortTime(english.start) + " – " + shortTime(english.end))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             } else {
                 Text(review.englishChoices.isEmpty

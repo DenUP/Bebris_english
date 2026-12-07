@@ -144,7 +144,7 @@ struct MistakeWordOptions {
         }
     }
 
-    init(mark: LessonMistake, track: SubtitleTrack?) {
+    init(mark: LessonMistake, track: SubtitleTrack?, practice: SubtitleTrack? = nil) {
         // A manually selected subtitle is intentional. Automatic bookmarks always
         // use the actual playback time, never the start of a distant nearest cue.
         let reference = mark.cue?.match == .selected ? (mark.cue?.start ?? mark.playbackTime) : mark.playbackTime
@@ -159,6 +159,12 @@ struct MistakeWordOptions {
         for cue in raw.flatMap({ Self.englishFragments($0) }) {
             if !en.contains(where: { Self.same($0, cue) }) { en.append(cue) }
         }
+        // A curated exercise window covers the prompt/answer period, not the
+        // spoken cue. It takes precedence only within its explicit interval.
+        let practiceCue = practice?.activePracticeCue(at: reference).map {
+            MistakeCue(start: $0.start, end: $0.end, text: $0.text, match: .selected)
+        }
+        if let item = practiceCue, !en.contains(where: { Self.same($0, item) }) { en.append(item) }
         // Preserve already-saved details exactly, including legacy mixed snapshots.
         if let saved = mark.wordDetail?.english, !en.contains(where: { Self.same($0, saved) }) { en.append(saved) }
         en.sort {
@@ -180,7 +186,7 @@ struct MistakeWordOptions {
         // No automatic jump to future answers. If the time is a gap or multiple
         // different fragments overlap, require a manual choice instead of guessing.
         let uniqueActive = Set(active.map { en[$0].text }).count == 1 ? active.last : nil
-        suggestedEnglish = exact(mark.wordDetail?.english, in: en) ?? chosen ?? uniqueActive
+        suggestedEnglish = exact(mark.wordDetail?.english, in: en) ?? chosen ?? exact(practiceCue, in: en) ?? uniqueActive
         suggestedRussian = exact(mark.wordDetail?.russian, in: ru)
     }
 

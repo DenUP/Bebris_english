@@ -1,4 +1,4 @@
-# iOS 0.14.2: time-bound mistake selection and cancellation
+# iOS 0.14.3: optional curated exercise windows
 
 Tap **Отметить ошибку** to save the actual player time and open the inline English-only editor. The original timestamp is frozen while playback continues. A second tap on the same button (**Отменить ошибку**) removes only that pending bookmark and closes the editor. **Разобрать позже** keeps the timestamp. Saving selected words updates the original record. Opening history or switching lessons closes the editor and retains the bookmark.
 
@@ -19,3 +19,7 @@ swiftc -O BebrisEnglish/LessonSubtitles.swift BebrisEnglish/LessonMistakes.swift
 swiftc BebrisEnglish/LessonSubtitles.swift BebrisEnglish/LessonMistakes.swift scripts/test_lesson_mistakes.swift -o /tmp/bebris-mistake-tests
 /tmp/bebris-mistake-tests
 ```
+
+## Private exercise windows
+
+Optional `PrivateSubtitles/<videoID>.practice.srt` files contain English-only exercise windows, separate from spoken subtitles. Their start/end describe a study interval, not exact speech timing. Within one unambiguous active window the editor prefers that sentence; outside it the existing time-bound matching is unchanged. Explicitly selected and already saved details retain precedence. Missing, invalid, mixed-language or overlapping practice windows are not automatically used. The raw subtitle preview is unchanged. The editor labels these windows as учебный интервал. Keep these local files out of the public repository and verify their boundaries against the actual lesson. No bundled third-party transcripts are committed.
