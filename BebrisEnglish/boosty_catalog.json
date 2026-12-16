@@ -5,7 +5,18 @@
     "index": 1,
     "seconds": 1459,
     "url": "https://boosty.to/englishplaylists/posts/136ee5f9-db5e-473b-9d12-2ae3e9f22559",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "fadecb7c-619c-41ba-adb0-fd5e139a4f7e"
+  },
+  {
+    "videoID": "jMCOyUgKhqU",
+    "number": "1.1",
+    "index": 2,
+    "seconds": 1283,
+    "url": "https://boosty.to/englishplaylists/posts/136ee5f9-db5e-473b-9d12-2ae3e9f22559",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "ae2f9753-23a5-4f96-a9e8-7177da307dcb",
+    "privateOnly": true
   },
   {
     "videoID": "nXI9CN5a6ew",
@@ -13,7 +24,18 @@
     "index": 3,
     "seconds": 1540,
     "url": "https://boosty.to/englishplaylists/posts/004c153a-719e-42ee-9adb-e9a6e31ebd2f",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "ec1474b5-5706-451d-8ce7-f5b0b67ce2d9"
+  },
+  {
+    "videoID": "7MnnYT9hWLg",
+    "number": "2.1",
+    "index": 4,
+    "seconds": 1536,
+    "url": "https://boosty.to/englishplaylists/posts/004c153a-719e-42ee-9adb-e9a6e31ebd2f",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "755bb1a4-31c1-48aa-a3e3-fd8dbe200836",
+    "privateOnly": true
   },
   {
     "videoID": "GCNEqFJM3GA",
@@ -21,7 +43,18 @@
     "index": 5,
     "seconds": 1988,
     "url": "https://boosty.to/englishplaylists/posts/74ffd331-0f28-492e-acd7-ac61ab44096d",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "64075253-6017-4097-bd95-db31330f387c"
+  },
+  {
+    "videoID": "zc-4grfULhg",
+    "number": "3.1",
+    "index": 6,
+    "seconds": 1199,
+    "url": "https://boosty.to/englishplaylists/posts/74ffd331-0f28-492e-acd7-ac61ab44096d",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "88e0691f-d11a-4eb8-881a-071a349dbe28",
+    "privateOnly": true
   },
   {
     "videoID": "1nkoP6NosxU",
@@ -29,7 +62,18 @@
     "index": 7,
     "seconds": 1791,
     "url": "https://boosty.to/englishplaylists/posts/1dacd0be-69d2-430b-be2b-382ae5a93dd3",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "316e752b-f55e-4d0b-b3f7-8d1146038274"
+  },
+  {
+    "videoID": "oDbDuu17p7I",
+    "number": "4.1",
+    "index": 8,
+    "seconds": 1421,
+    "url": "https://boosty.to/englishplaylists/posts/1dacd0be-69d2-430b-be2b-382ae5a93dd3",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "e2421fe3-c778-4fbe-9949-60a70db11cd4",
+    "privateOnly": true
   },
   {
     "videoID": "nPXmJZx60K0",
@@ -107,7 +151,18 @@
     "index": 17,
     "seconds": 1173,
     "url": "https://boosty.to/englishplaylists/posts/b987255c-7853-4d15-8a23-36427b601cab",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "dbd93360-d948-4af6-b988-8ab338081ad8"
+  },
+  {
+    "videoID": "-bdj0TgQCp4",
+    "number": "8.1",
+    "index": 18,
+    "seconds": 1470,
+    "url": "https://boosty.to/englishplaylists/posts/b987255c-7853-4d15-8a23-36427b601cab",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "ae17832d-051b-4152-86ac-7abcc8cb9571",
+    "privateOnly": true
   },
   {
     "videoID": "82Z289SJSYA",
@@ -115,7 +170,18 @@
     "index": 19,
     "seconds": 1279,
     "url": "https://boosty.to/englishplaylists/posts/1851c2dd-4d4e-4790-a55f-6b13ae02cfb6",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "d684b11c-b351-46e8-8076-1b7244e05ac1"
+  },
+  {
+    "videoID": "eIn2z55aSXg",
+    "number": "9.1",
+    "index": 20,
+    "seconds": 1906,
+    "url": "https://boosty.to/englishplaylists/posts/1851c2dd-4d4e-4790-a55f-6b13ae02cfb6",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "906275e8-4884-43af-8df1-760189a48082",
+    "privateOnly": true
   },
   {
     "videoID": "RQL8lICKsiA",
@@ -123,7 +189,18 @@
     "index": 21,
     "seconds": 1323,
     "url": "https://boosty.to/englishplaylists/posts/bf988d91-8917-4cbd-9269-fd36ab61cef3",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "4be5bf37-a33d-447a-b868-7f1f833c0668"
+  },
+  {
+    "videoID": "UcVJ7O10Ii8",
+    "number": "10.1",
+    "index": 22,
+    "seconds": 1429,
+    "url": "https://boosty.to/englishplaylists/posts/bf988d91-8917-4cbd-9269-fd36ab61cef3",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "e827a997-a092-4dee-b42f-3877020fc73d",
+    "privateOnly": true
   },
   {
     "videoID": "IsKSfWnkqiE",
@@ -203,7 +280,18 @@
     "index": 32,
     "seconds": 1169,
     "url": "https://boosty.to/englishplaylists/posts/ef6f7fc4-1826-426a-b562-8aa214991285",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "b8ffdd20-f04a-44c0-9222-99ed8854574c"
+  },
+  {
+    "videoID": "5Hqg_P_eVJM",
+    "number": "14.1",
+    "index": 33,
+    "seconds": 1159,
+    "url": "https://boosty.to/englishplaylists/posts/ef6f7fc4-1826-426a-b562-8aa214991285",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "b5674b6c-e093-4961-9ca3-47ff87eb06c6",
+    "privateOnly": true
   },
   {
     "videoID": "IlSNy49QRm0",
@@ -211,7 +299,18 @@
     "index": 34,
     "seconds": 1352,
     "url": "https://boosty.to/englishplaylists/posts/381a9177-c856-4250-9772-f9cb281a8df4",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "a6942706-eb23-45ab-ade1-bccae3ce770d"
+  },
+  {
+    "videoID": "UnhchN3am_c",
+    "number": "15.1",
+    "index": 35,
+    "seconds": 1268,
+    "url": "https://boosty.to/englishplaylists/posts/381a9177-c856-4250-9772-f9cb281a8df4",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "25f6649a-3d0a-4841-852d-edc32d1cab22",
+    "privateOnly": true
   },
   {
     "videoID": "2Yr6DvVRe-I",
@@ -219,7 +318,18 @@
     "index": 36,
     "seconds": 1117,
     "url": "https://boosty.to/englishplaylists/posts/09a4874a-61fa-4024-9135-318b8e0af75e",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "c70646e5-3119-4537-979b-1b94eb0fc793"
+  },
+  {
+    "videoID": "G0EW2yN7j2g",
+    "number": "16.1",
+    "index": 37,
+    "seconds": 1067,
+    "url": "https://boosty.to/englishplaylists/posts/09a4874a-61fa-4024-9135-318b8e0af75e",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "8e16f7de-0a7a-446d-a5fa-e87393d4aa35",
+    "privateOnly": true
   },
   {
     "videoID": "_z9rz35ks2A",
@@ -227,7 +337,18 @@
     "index": 38,
     "seconds": 1233,
     "url": "https://boosty.to/englishplaylists/posts/7e539df0-9de2-44f6-a2c6-60b597b4a416",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "44ba6181-64c6-436a-bd32-bb849c0f8341"
+  },
+  {
+    "videoID": "TG5x5z5wGlk",
+    "number": "17.1",
+    "index": 39,
+    "seconds": 1025,
+    "url": "https://boosty.to/englishplaylists/posts/7e539df0-9de2-44f6-a2c6-60b597b4a416",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "dd630379-7574-49ac-a8f3-cb655db548b7",
+    "privateOnly": true
   },
   {
     "videoID": "a7FIdktMwS8",
@@ -283,7 +404,18 @@
     "index": 46,
     "seconds": 1290,
     "url": "https://boosty.to/englishplaylists/posts/e391596f-c268-461e-bd17-4398ecebbd7d",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "e0162a30-deca-4be1-909b-71aa76d0b26e"
+  },
+  {
+    "videoID": "LEdnUTNQloI",
+    "number": "20.1",
+    "index": 47,
+    "seconds": 1145,
+    "url": "https://boosty.to/englishplaylists/posts/e391596f-c268-461e-bd17-4398ecebbd7d",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "fd761aed-4c62-406e-8ca3-36816fe100aa",
+    "privateOnly": true
   },
   {
     "videoID": "mfsalx6Nojs",
@@ -459,7 +591,18 @@
     "index": 69,
     "seconds": 1538,
     "url": "https://boosty.to/englishplaylists/posts/c7606e55-8d0f-43a7-aa3c-17b5c6d3a8bb",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "07511469-e699-4ed7-a00e-025e37a3c294"
+  },
+  {
+    "videoID": "Dym4N0hq15Q",
+    "number": "26.1",
+    "index": 70,
+    "seconds": 1003,
+    "url": "https://boosty.to/englishplaylists/posts/c7606e55-8d0f-43a7-aa3c-17b5c6d3a8bb",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "88e3206a-6c76-49ee-b818-6a164808e7f9",
+    "privateOnly": true
   },
   {
     "videoID": "EmmoAPtgllA",
@@ -491,7 +634,18 @@
     "index": 74,
     "seconds": 1436,
     "url": "https://boosty.to/englishplaylists/posts/b56fc9fd-4561-426c-988b-05580a4d8756",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "a7390ead-b02d-4f86-9045-bab76882532c"
+  },
+  {
+    "videoID": "CLBV1M0lYR4",
+    "number": "28.1",
+    "index": 75,
+    "seconds": 1582,
+    "url": "https://boosty.to/englishplaylists/posts/b56fc9fd-4561-426c-988b-05580a4d8756",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "ccca683d-4df9-4153-9a46-09be83e317a0",
+    "privateOnly": true
   },
   {
     "videoID": "lHGmAktrPd4",
@@ -587,7 +741,18 @@
     "index": 88,
     "seconds": 1349,
     "url": "https://boosty.to/englishplaylists/posts/5e3ae695-7809-4b55-a57e-e0cc1e1d0b74",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "f2aa7997-4ec6-4264-9deb-6e4f0397b769"
+  },
+  {
+    "videoID": "D5Et9y_L_70",
+    "number": "33.1",
+    "index": 89,
+    "seconds": 1121,
+    "url": "https://boosty.to/englishplaylists/posts/5e3ae695-7809-4b55-a57e-e0cc1e1d0b74",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "d40afd24-fc3b-4fbe-8a78-0a1c1e0027fd",
+    "privateOnly": true
   },
   {
     "videoID": "XXPzbMBNzrY",
@@ -1179,7 +1344,18 @@
     "index": 163,
     "seconds": 1258,
     "url": "https://boosty.to/englishplaylists/posts/400eb4e4-5721-4d0d-a2de-a291904af91b",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "d468c7a4-731c-4d83-8f76-4577d98fcbeb"
+  },
+  {
+    "videoID": "4SdYPqvsbps",
+    "number": "49.1",
+    "index": 164,
+    "seconds": 1021,
+    "url": "https://boosty.to/englishplaylists/posts/400eb4e4-5721-4d0d-a2de-a291904af91b",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "0808286b-075f-49f5-b07a-259e83348910",
+    "privateOnly": true
   },
   {
     "videoID": "JQqGSOoY6oE",
@@ -1187,7 +1363,18 @@
     "index": 165,
     "seconds": 1335,
     "url": "https://boosty.to/englishplaylists/posts/d7e0a66a-c72a-4292-8ec7-39ee55f5a5ac",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "6dc2f914-a27f-4371-a3fc-86fc53e68741"
+  },
+  {
+    "videoID": "laXccxIByaU",
+    "number": "50.1",
+    "index": 166,
+    "seconds": 1255,
+    "url": "https://boosty.to/englishplaylists/posts/d7e0a66a-c72a-4292-8ec7-39ee55f5a5ac",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "a479fa51-ba56-470c-b7d6-4f3229486a19",
+    "privateOnly": true
   },
   {
     "videoID": "aWv9LlHCdhQ",
@@ -1195,7 +1382,18 @@
     "index": 167,
     "seconds": 1098,
     "url": "https://boosty.to/englishplaylists/posts/c3d8ccdd-c467-44f5-a407-8492e63a0c29",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "b9177958-8cc6-4da2-9835-471d4c7c2090"
+  },
+  {
+    "videoID": "srdrcbUnS30",
+    "number": "51.1",
+    "index": 168,
+    "seconds": 1056,
+    "url": "https://boosty.to/englishplaylists/posts/c3d8ccdd-c467-44f5-a407-8492e63a0c29",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "f5caff06-55a7-4b79-9261-3e2bb9515a4e",
+    "privateOnly": true
   },
   {
     "videoID": "nCbGwDXql3k",
@@ -1203,7 +1401,18 @@
     "index": 169,
     "seconds": 1029,
     "url": "https://boosty.to/englishplaylists/posts/8c739350-a179-4f97-bb03-cfa991d4369a",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "2f216681-bbb7-47c0-9276-9167572f2def"
+  },
+  {
+    "videoID": "-9-EfWeOi5w",
+    "number": "52.1",
+    "index": 170,
+    "seconds": 1136,
+    "url": "https://boosty.to/englishplaylists/posts/8c739350-a179-4f97-bb03-cfa991d4369a",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "ca1c53c9-1926-4d70-bf3d-47db2a1de31c",
+    "privateOnly": true
   },
   {
     "videoID": "H2WstZIjwDw",
@@ -1211,7 +1420,18 @@
     "index": 171,
     "seconds": 1209,
     "url": "https://boosty.to/englishplaylists/posts/e4cb17d9-9048-41e8-a388-6775b2135913",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "49f17d83-3768-4698-af73-14a930cd212b"
+  },
+  {
+    "videoID": "pTsh_NdOOLk",
+    "number": "53.1",
+    "index": 172,
+    "seconds": 1253,
+    "url": "https://boosty.to/englishplaylists/posts/e4cb17d9-9048-41e8-a388-6775b2135913",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "e45844ad-b99d-4824-a1c0-942226d504f8",
+    "privateOnly": true
   },
   {
     "videoID": "eS6-1Ajt4go",
@@ -1219,7 +1439,18 @@
     "index": 173,
     "seconds": 1189,
     "url": "https://boosty.to/englishplaylists/posts/7ba63403-8302-45b2-b018-05dbcb24510f",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "601260ec-f696-4f45-9d71-153b75a46213"
+  },
+  {
+    "videoID": "CMN9Xh5A4Es",
+    "number": "54.1",
+    "index": 174,
+    "seconds": 1096,
+    "url": "https://boosty.to/englishplaylists/posts/7ba63403-8302-45b2-b018-05dbcb24510f",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "f94e49e3-5fb5-4304-ada2-344c4b07b244",
+    "privateOnly": true
   },
   {
     "videoID": "TNpl9twtT_Q",
@@ -1227,7 +1458,18 @@
     "index": 175,
     "seconds": 1451,
     "url": "https://boosty.to/englishplaylists/posts/04d82089-c998-439b-aa75-c14983cac2a4",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "b61f9700-b6cf-49b1-8f69-5fb7673b2489"
+  },
+  {
+    "videoID": "PHCpV27Is4o",
+    "number": "55.1",
+    "index": 176,
+    "seconds": 1377,
+    "url": "https://boosty.to/englishplaylists/posts/04d82089-c998-439b-aa75-c14983cac2a4",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "06979a92-56ad-4e61-ac28-1b8a6d8d0ed5",
+    "privateOnly": true
   },
   {
     "videoID": "TmdM0stXU7s",
@@ -1235,7 +1477,18 @@
     "index": 177,
     "seconds": 1176,
     "url": "https://boosty.to/englishplaylists/posts/b04bdb0e-928c-41c0-891e-73ce3b80d43d",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "216e3d04-0d81-4f9a-bcd5-d5567cec00f1"
+  },
+  {
+    "videoID": "iXCVWYVXp1s",
+    "number": "56.1",
+    "index": 178,
+    "seconds": 1235,
+    "url": "https://boosty.to/englishplaylists/posts/b04bdb0e-928c-41c0-891e-73ce3b80d43d",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "be31cb5d-6d96-49f9-a12c-386316642a00",
+    "privateOnly": true
   },
   {
     "videoID": "dreip9BSJg4",

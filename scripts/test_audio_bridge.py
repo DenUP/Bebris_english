@@ -231,7 +231,8 @@ class BridgeTests(unittest.TestCase):
         with patch.object(bridge, "CLOUD", True):
             self.assertEqual(list(bridge.candidates(video, ["boosty", "vk", "youtube"])), [url])
             self.assertEqual(list(bridge.candidates("EJEKg2lkjW4", ["boosty", "vk"])), [bridge.BOOSTY["EJEKg2lkjW4"]])
-            self.assertEqual(list(bridge.candidates("jMCOyUgKhqU", ["boosty"])), [])
+            self.assertEqual(list(bridge.candidates("jMCOyUgKhqU", ["boosty"])), [bridge.BOOSTY["jMCOyUgKhqU"]])
+            self.assertEqual(list(bridge.candidates("OHIMU1eRgrI", ["boosty"])), [])
         self.assertEqual(bridge.audio_format(url), "low/lowest/tiny")
         self.assertEqual(bridge.video_format(url), "low/medium/lowest")
 
@@ -278,10 +279,12 @@ class BridgeTests(unittest.TestCase):
                         thread.join(3)
 
     def test_expanded_boosty_catalog(self):
-        self.assertEqual(len(bridge.BOOSTY_POSTS), 179)
-        self.assertEqual(len(bridge.BOOSTY), 179)
+        self.assertEqual(len(bridge.BOOSTY_POSTS), 202)
+        self.assertEqual(len(bridge.BOOSTY), 202)
         self.assertEqual(len(set(bridge.BOOSTY.values())), 177)
         self.assertEqual(len(set(bridge.BOOSTY) - bridge.BOOSTY_PRIVATE_ONLY), 177)
+        self.assertEqual(len(bridge.BOOSTY_PRIVATE_ONLY), 25)
+        self.assertEqual(len(bridge.BOOSTY_VIDEO_IDS), 50)
         self.assertTrue(bridge.valid_boosty_catalog(bridge.catalog_ids()))
         catalog = {row["videoID"]: row for row in json.loads((bridge.ROOT / "BebrisEnglish" / "catalog.json").read_text())}
         for row in bridge.BOOSTY_POSTS:
@@ -294,6 +297,28 @@ class BridgeTests(unittest.TestCase):
         self.assertIn("3rBR7sKA4Eo", bridge.BOOSTY)
         self.assertIn("3rBR7sKA4Eo", bridge.BOOSTY_PRIVATE_ONLY)
         self.assertIn("b34X_3Nb-cE", bridge.BOOSTY_PRIVATE_ONLY)
+
+    def test_all_verified_shared_posts_have_separate_practice_records(self):
+        expected = {str(n) + ".1" for n in (1, 2, 3, 4, 6, 7, 8, 9, 10, 14, 15, 16, 17, 20, 26, 28, 33, 49, 50, 51, 52, 53, 54, 55, 56)}
+        rows = {r["number"]: r for r in bridge.BOOSTY_POSTS}
+        self.assertEqual({r["number"] for r in bridge.BOOSTY_POSTS if r.get("privateOnly")}, expected)
+        seen = set()
+        for practice_number in expected:
+            practice = rows[practice_number]
+            theory = rows[practice_number.removesuffix(".1")]
+            self.assertEqual(practice["index"], theory["index"] + 1)
+            self.assertEqual(practice["url"], theory["url"])
+            self.assertNotEqual(practice["boostyVideoID"], theory["boostyVideoID"])
+            for row in (theory, practice):
+                self.assertEqual(row["match"], "verified_video_metadata")
+                media_id = row["boostyVideoID"]
+                self.assertNotIn(media_id, seen)
+                seen.add(media_id)
+                options, template, base = bridge.boosty_download_selection(row["videoID"], row["url"], Path("tmp"))
+                self.assertEqual(options, ["--yes-playlist", "--match-filter", "id = " + media_id])
+                self.assertEqual(Path(template).name, "source.%(id)s.%(ext)s")
+                self.assertEqual(base, "source." + media_id)
+        self.assertEqual(len(seen), 50)
 
     def test_multi_video_post_identity_and_audio_video(self):
         for lesson, media_id, seconds in (
@@ -370,7 +395,7 @@ class BridgeTests(unittest.TestCase):
                 media.write_bytes(b"audio")
                 return media
             with patch.object(bridge, "CLOUD", True), patch.object(bridge, "PUBLIC", True), patch.object(bridge, "MEDIA_SOURCE", "extractor"), patch.object(bridge, "PUBLIC_JOBS", 1), patch.object(bridge, "PUBLIC_BYTES", 5), patch.object(bridge, "get_audio", side_effect=make):
-                handler = bridge.make_handler({video, "EJEKg2lkjW4", "jMCOyUgKhqU", "3rBR7sKA4Eo", "b34X_3Nb-cE"}, cache, ["boosty"], token)
+                handler = bridge.make_handler({video, "EJEKg2lkjW4", "jMCOyUgKhqU"} | bridge.BOOSTY_PRIVATE_ONLY, cache, ["boosty"], token)
                 with bridge.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
                     thread = threading.Thread(target=server.serve_forever, daemon=True)
                     thread.start()
@@ -385,9 +410,9 @@ class BridgeTests(unittest.TestCase):
                         code("/public/health", 200)
                         code("/health", 404)
                         code("/public/prepare/audio/jMCOyUgKhqU.mp3", 404)
-                        code("/public/prepare/audio/3rBR7sKA4Eo.mp3", 404)
-                        code("/public/video/3rBR7sKA4Eo.mp4", 404)
-                        code("/public/prepare/audio/b34X_3Nb-cE.mp3", 404)
+                        for lesson in bridge.BOOSTY_PRIVATE_ONLY:
+                            code("/public/prepare/audio/" + lesson + ".mp3", 404)
+                            code("/public/video/" + lesson + ".mp4", 404)
                         code("/public/audio/" + video + ".mp3", 409)
                         code("/public/prepare/audio/" + video + ".mp3", 202)
                         for _ in range(50):
