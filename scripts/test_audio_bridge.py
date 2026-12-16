@@ -278,8 +278,8 @@ class BridgeTests(unittest.TestCase):
                         thread.join(3)
 
     def test_expanded_boosty_catalog(self):
-        self.assertEqual(len(bridge.BOOSTY_POSTS), 178)
-        self.assertEqual(len(bridge.BOOSTY), 178)
+        self.assertEqual(len(bridge.BOOSTY_POSTS), 179)
+        self.assertEqual(len(bridge.BOOSTY), 179)
         self.assertEqual(len(set(bridge.BOOSTY.values())), 177)
         self.assertEqual(len(set(bridge.BOOSTY) - bridge.BOOSTY_PRIVATE_ONLY), 177)
         self.assertTrue(bridge.valid_boosty_catalog(bridge.catalog_ids()))
@@ -293,11 +293,14 @@ class BridgeTests(unittest.TestCase):
         self.assertIn("g54X7P-QMQ8", bridge.BOOSTY)
         self.assertIn("3rBR7sKA4Eo", bridge.BOOSTY)
         self.assertIn("3rBR7sKA4Eo", bridge.BOOSTY_PRIVATE_ONLY)
+        self.assertIn("b34X_3Nb-cE", bridge.BOOSTY_PRIVATE_ONLY)
 
     def test_multi_video_post_identity_and_audio_video(self):
         for lesson, media_id, seconds in (
             ("g54X7P-QMQ8", "2a988347-a9bb-4f5b-af60-3ae4c0d345af", "1807"),
             ("3rBR7sKA4Eo", "057b9483-5f2c-4d89-8a06-39a290a9b7e1", "1721"),
+            ("006VR_z3iYc", "8cd79a4f-1ac0-4f43-a3f1-56cb6a7b13a6", "1336"),
+            ("b34X_3Nb-cE", "87dd6f0c-aaf5-4d29-8c63-4820a2fa1510", "1380"),
         ):
             with self.subTest(lesson=lesson), tempfile.TemporaryDirectory() as tmp:
                 cache = Path(tmp)
@@ -367,7 +370,7 @@ class BridgeTests(unittest.TestCase):
                 media.write_bytes(b"audio")
                 return media
             with patch.object(bridge, "CLOUD", True), patch.object(bridge, "PUBLIC", True), patch.object(bridge, "MEDIA_SOURCE", "extractor"), patch.object(bridge, "PUBLIC_JOBS", 1), patch.object(bridge, "PUBLIC_BYTES", 5), patch.object(bridge, "get_audio", side_effect=make):
-                handler = bridge.make_handler({video, "EJEKg2lkjW4", "jMCOyUgKhqU", "3rBR7sKA4Eo"}, cache, ["boosty"], token)
+                handler = bridge.make_handler({video, "EJEKg2lkjW4", "jMCOyUgKhqU", "3rBR7sKA4Eo", "b34X_3Nb-cE"}, cache, ["boosty"], token)
                 with bridge.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
                     thread = threading.Thread(target=server.serve_forever, daemon=True)
                     thread.start()
@@ -384,6 +387,7 @@ class BridgeTests(unittest.TestCase):
                         code("/public/prepare/audio/jMCOyUgKhqU.mp3", 404)
                         code("/public/prepare/audio/3rBR7sKA4Eo.mp3", 404)
                         code("/public/video/3rBR7sKA4Eo.mp4", 404)
+                        code("/public/prepare/audio/b34X_3Nb-cE.mp3", 404)
                         code("/public/audio/" + video + ".mp3", 409)
                         code("/public/prepare/audio/" + video + ".mp3", 202)
                         for _ in range(50):
