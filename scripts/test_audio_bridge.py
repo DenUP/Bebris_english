@@ -278,9 +278,11 @@ class BridgeTests(unittest.TestCase):
                         thread.join(3)
 
     def test_expanded_boosty_catalog(self):
-        self.assertEqual(len(bridge.BOOSTY_POSTS), 177)
-        self.assertEqual(len(bridge.BOOSTY), 177)
+        self.assertEqual(len(bridge.BOOSTY_POSTS), 178)
+        self.assertEqual(len(bridge.BOOSTY), 178)
         self.assertEqual(len(set(bridge.BOOSTY.values())), 177)
+        self.assertEqual(len(set(bridge.BOOSTY) - bridge.BOOSTY_PRIVATE_ONLY), 177)
+        self.assertTrue(bridge.valid_boosty_catalog(bridge.catalog_ids()))
         catalog = {row["videoID"]: row for row in json.loads((bridge.ROOT / "BebrisEnglish" / "catalog.json").read_text())}
         for row in bridge.BOOSTY_POSTS:
             self.assertEqual(catalog[row["videoID"]]["seconds"], row["seconds"])
@@ -289,7 +291,62 @@ class BridgeTests(unittest.TestCase):
             self.assertRegex(row["url"], r"^https://boosty\.to/englishplaylists/posts/[0-9a-f-]{36}$")
         self.assertIn("arCOcpSlsNE", bridge.BOOSTY)
         self.assertIn("g54X7P-QMQ8", bridge.BOOSTY)
-        self.assertNotIn("3rBR7sKA4Eo", bridge.BOOSTY)
+        self.assertIn("3rBR7sKA4Eo", bridge.BOOSTY)
+        self.assertIn("3rBR7sKA4Eo", bridge.BOOSTY_PRIVATE_ONLY)
+
+    def test_multi_video_post_identity_and_audio_video(self):
+        for lesson, media_id, seconds in (
+            ("g54X7P-QMQ8", "2a988347-a9bb-4f5b-af60-3ae4c0d345af", "1807"),
+            ("3rBR7sKA4Eo", "057b9483-5f2c-4d89-8a06-39a290a9b7e1", "1721"),
+        ):
+            with self.subTest(lesson=lesson), tempfile.TemporaryDirectory() as tmp:
+                cache = Path(tmp)
+                def fake_run(args, **kwargs):
+                    if args[0] == "yt-dlp":
+                        self.assertIn("--yes-playlist", args)
+                        self.assertNotIn("--no-playlist", args)
+                        self.assertEqual(args[args.index("--match-filter") + 1], "id = " + media_id)
+                        self.assertEqual(args[-1], bridge.BOOSTY[lesson])
+                        template = args[args.index("-o") + 1]
+                        self.assertIn("%(id)s", template)
+                        Path(template.replace("%(id)s", media_id).replace("%(ext)s", "mp4")).write_bytes(b"video")
+                    else:
+                        self.assertIn("copy", args)
+                        Path(args[-1]).write_bytes(b"media")
+                with patch.object(bridge, "CLOUD", True), patch.object(bridge, "MEDIA_SOURCE", "extractor"), patch.object(bridge.subprocess, "run", side_effect=fake_run) as run, patch.object(bridge.subprocess, "check_output", side_effect=[seconds, "aac", seconds, seconds, "h264", seconds]):
+                    self.assertEqual(bridge.get_audio(lesson, {lesson}, cache, ["boosty"]).suffix, ".m4a")
+                    self.assertEqual(bridge.get_video(lesson, {lesson}, cache, ["boosty"]).name, lesson + ".video.mp4")
+                    self.assertEqual(run.call_count, 4)
+
+    def test_multi_video_rejects_wrong_entry_even_with_matching_duration(self):
+        lesson = "3rBR7sKA4Eo"
+        wrong = bridge.BOOSTY_VIDEO_IDS["g54X7P-QMQ8"]
+        for getter in (bridge.get_audio, bridge.get_video):
+            with tempfile.TemporaryDirectory() as tmp:
+                cache = Path(tmp)
+                def fake_run(args, **kwargs):
+                    self.assertEqual(args[0], "yt-dlp")
+                    template = args[args.index("-o") + 1]
+                    Path(template.replace("%(id)s", wrong).replace("%(ext)s", "mp4")).write_bytes(b"wrong")
+                with patch.object(bridge, "CLOUD", True), patch.object(bridge, "MEDIA_SOURCE", "extractor"), patch.object(bridge.subprocess, "run", side_effect=fake_run), patch.object(bridge.subprocess, "check_output") as probe:
+                    with self.assertRaises(RuntimeError):
+                        getter(lesson, {lesson}, cache, ["boosty"])
+                    probe.assert_not_called()
+                    self.assertEqual(list(cache.iterdir()), [])
+
+    def test_shared_post_requires_distinct_media_ids(self):
+        ids = bridge.catalog_ids()
+        practice = "3rBR7sKA4Eo"
+        theory = "g54X7P-QMQ8"
+        for replacement in (None, bridge.BOOSTY_VIDEO_IDS[theory], "bad-id"):
+            with self.subTest(replacement=replacement):
+                values = dict(bridge.BOOSTY_VIDEO_IDS)
+                if replacement is None:
+                    values.pop(practice)
+                else:
+                    values[practice] = replacement
+                with patch.object(bridge, "BOOSTY_VIDEO_IDS", values):
+                    self.assertFalse(bridge.valid_boosty_catalog(ids))
 
     def test_boosty_duration_guard(self):
         for value in ("2095.9", "2096"):
@@ -310,7 +367,7 @@ class BridgeTests(unittest.TestCase):
                 media.write_bytes(b"audio")
                 return media
             with patch.object(bridge, "CLOUD", True), patch.object(bridge, "PUBLIC", True), patch.object(bridge, "MEDIA_SOURCE", "extractor"), patch.object(bridge, "PUBLIC_JOBS", 1), patch.object(bridge, "PUBLIC_BYTES", 5), patch.object(bridge, "get_audio", side_effect=make):
-                handler = bridge.make_handler({video, "EJEKg2lkjW4", "jMCOyUgKhqU"}, cache, ["boosty"], token)
+                handler = bridge.make_handler({video, "EJEKg2lkjW4", "jMCOyUgKhqU", "3rBR7sKA4Eo"}, cache, ["boosty"], token)
                 with bridge.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
                     thread = threading.Thread(target=server.serve_forever, daemon=True)
                     thread.start()
@@ -325,6 +382,8 @@ class BridgeTests(unittest.TestCase):
                         code("/public/health", 200)
                         code("/health", 404)
                         code("/public/prepare/audio/jMCOyUgKhqU.mp3", 404)
+                        code("/public/prepare/audio/3rBR7sKA4Eo.mp3", 404)
+                        code("/public/video/3rBR7sKA4Eo.mp4", 404)
                         code("/public/audio/" + video + ".mp3", 409)
                         code("/public/prepare/audio/" + video + ".mp3", 202)
                         for _ in range(50):

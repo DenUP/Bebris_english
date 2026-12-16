@@ -69,7 +69,18 @@
     "index": 13,
     "seconds": 1808,
     "url": "https://boosty.to/englishplaylists/posts/a2950292-95d9-42c0-ba89-6b2154c416d0",
-    "match": "main_lesson_candidate"
+    "match": "verified_video_metadata",
+    "boostyVideoID": "2a988347-a9bb-4f5b-af60-3ae4c0d345af"
+  },
+  {
+    "videoID": "3rBR7sKA4Eo",
+    "number": "6.1",
+    "index": 14,
+    "seconds": 1722,
+    "url": "https://boosty.to/englishplaylists/posts/a2950292-95d9-42c0-ba89-6b2154c416d0",
+    "match": "verified_video_metadata",
+    "boostyVideoID": "057b9483-5f2c-4d89-8a06-39a290a9b7e1",
+    "privateOnly": true
   },
   {
     "videoID": "006VR_z3iYc",

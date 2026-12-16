@@ -45,10 +45,38 @@ def extractor_options():
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 # Only an explicitly matched mirror is used. Never guess VK IDs.
 VK = {"EJEKg2lkjW4": "https://vk.com/video-227037029_456239110"}
-# Only publications listed in the author's open lesson column are candidates.
+# Only explicitly matched open publications/recordings are candidates.
 BOOSTY_POSTS = json.loads((ROOT / "BebrisEnglish" / "boosty_catalog.json").read_text(encoding="utf-8"))
 BOOSTY = {row["videoID"]: row["url"] for row in BOOSTY_POSTS}
 BOOSTY_SECONDS = {row["videoID"]: row["seconds"] for row in BOOSTY_POSTS}
+# Shared posts need a stable media identity, not merely a post URL or title.
+BOOSTY_VIDEO_IDS = {row["videoID"]: row["boostyVideoID"] for row in BOOSTY_POSTS if "boostyVideoID" in row}
+BOOSTY_PRIVATE_ONLY = {row["videoID"] for row in BOOSTY_POSTS if row.get("privateOnly") is True}
+BOOSTY_MEDIA_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def boosty_download_selection(video_id, url, directory):
+    """Filter multi-video posts by the verified Boosty ID; fail closed if absent."""
+    media_id = BOOSTY_VIDEO_IDS.get(video_id) if BOOSTY.get(video_id) == url else None
+    if media_id is None:
+        return ["--no-playlist"], str(directory / "source.%(ext)s"), "source"
+    # The output filename independently confirms the selected entry's identity.
+    return (["--yes-playlist", "--match-filter", f"id = {media_id}"],
+            str(directory / "source.%(id)s.%(ext)s"), "source." + media_id)
+
+
+def valid_boosty_catalog(ids):
+    if len(BOOSTY_POSTS) != len(BOOSTY) or not set(BOOSTY).issubset(ids):
+        return False
+    if any(not isinstance(value, str) or not BOOSTY_MEDIA_ID.fullmatch(value)
+           for value in BOOSTY_VIDEO_IDS.values()):
+        return False
+    groups = {}
+    for video_id, url in BOOSTY.items():
+        groups.setdefault(url, []).append(BOOSTY_VIDEO_IDS.get(video_id))
+    # A shared post must specify a different exact media ID for every lesson.
+    return all(len(group) == 1 or (None not in group and len(set(group)) == len(group))
+               for group in groups.values())
 
 
 def validate_boosty_duration(video_id, file):
@@ -108,13 +136,14 @@ def prepare_boosty_audio(video_id, url, cache):
         stage = "download"
         try:
             print(f"audio {video_id}: downloading source MP4", flush=True)
+            selection, template, source_base = boosty_download_selection(video_id, url, directory)
             subprocess.run([
-                "yt-dlp", "--ignore-config", "--no-playlist", "--no-progress",
+                "yt-dlp", "--ignore-config", *selection, "--no-progress",
                 *extractor_options(), "--socket-timeout", "15", "--retries", "1",
                 "--fragment-retries", "1", "-f", audio_format(url),
-                "-o", str(directory / "source.%(ext)s"), "--", url
+                "-o", template, "--", url
             ], check=True, timeout=180, stdout=subprocess.DEVNULL)
-            inputs = list(directory.glob("source.mp4"))
+            inputs = list(directory.glob(source_base + ".mp4"))
             if len(inputs) != 1 or not 0 < inputs[0].stat().st_size <= CLOUD_LIMIT:
                 raise RuntimeError("Missing or oversized source MP4")
             source = inputs[0]
@@ -161,7 +190,7 @@ def get_audio(video_id, ids, cache, sources):
         return target
     if CLOUD and MEDIA_SOURCE == "drive":
         return from_private_drive(video_id, "audio", target)
-    if CLOUD and "boosty" in sources and video_id in BOOSTY:
+    if "boosty" in sources and video_id in BOOSTY and (CLOUD or video_id in BOOSTY_VIDEO_IDS):
         m4a = cache / (video_id + ".m4a")
         if m4a.is_file() and 0 < m4a.stat().st_size <= CLOUD_LIMIT:
             return m4a
@@ -210,13 +239,15 @@ def get_video(video_id, ids, cache, sources):
         try:
             with tempfile.TemporaryDirectory(dir=cache) as tmp:
                 directory = Path(tmp)
+                selection, template, source_base = boosty_download_selection(video_id, url, directory)
                 subprocess.run([
-                    "yt-dlp", "--ignore-config", "--no-playlist", "--no-progress", *extractor_options(),
+                    "yt-dlp", "--ignore-config", *selection, "--no-progress", *extractor_options(),
                     "--socket-timeout", "15", "--retries", "1", "--fragment-retries", "1",
                     "-f", video_format(url),
-                    "-o", str(directory / "source.%(ext)s"), "--", url
+                    "-o", template, "--", url
                 ], check=True, timeout=300, stdout=subprocess.DEVNULL)
-                inputs = [p for p in directory.glob("source.*") if p.is_file()]
+                pattern = source_base + (".mp4" if source_base != "source" else ".*")
+                inputs = [p for p in directory.glob(pattern) if p.is_file()]
                 if len(inputs) != 1:
                     continue
                 output = directory / "picture.mp4"
@@ -340,7 +371,7 @@ def make_handler(ids, cache, sources, token):
             if not name.endswith(suffix) or video_id not in ids:
                 self.send_error(404)
                 return
-            if public and video_id not in BOOSTY:
+            if public and (video_id not in BOOSTY or video_id in BOOSTY_PRIVATE_ONLY):
                 self.send_error(404, "Lesson not available in public catalog")
                 return
             job = (path[2], video_id)
@@ -441,7 +472,7 @@ def main():
         if not shutil.which(tool):
             parser.error(f"Install {tool} first")
     ids = catalog_ids()
-    if len(BOOSTY_POSTS) != len(BOOSTY) or not set(BOOSTY).issubset(ids):
+    if not valid_boosty_catalog(ids):
         parser.error("Invalid Boosty catalog")
     CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
     if CLOUD:
